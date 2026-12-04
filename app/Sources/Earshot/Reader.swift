@@ -221,14 +221,9 @@ final class Reader: ObservableObject {
         }
 
         if effectiveMediaPolicy == .pauseAndResume, !testMuted, !media.hasPaused { media.pauseOthers() }
-        do {
-            try audio.prepare(device: device)
-        } catch {
-            flash("Couldn't start audio: \(error.localizedDescription)")
-            return false
-        }
-        let settleFirst = quietOthers()
-        deviceID = device.id
+        // Earbuds only need a moment of silence to wake when their stream was
+        // closed; with the output already open the first word can start at once.
+        freshOutput = device.id != audio.currentDevice || !audio.engine.isRunning || Date().timeIntervalSince(audio.openedAt) < 1
         readID += 1
         chunks = parts
         total = parts.count
@@ -240,6 +235,22 @@ final class Reader: ObservableObject {
         bakedSpeed = usesKokoro ? speed : 1
         bakedFor = [:]
         leadInIndex = index
+        // Ask for the voice first: the engine makes it while the output device
+        // opens (over half a second for Bluetooth earbuds that were let go),
+        // instead of one after the other.
+        fill()
+        do {
+            try audio.prepare(device: device)
+        } catch {
+            readID += 1
+            kokoro.cancelPending()
+            chunks = []
+            requested = []
+            flash("Couldn't start audio: \(error.localizedDescription)")
+            return false
+        }
+        let settleFirst = quietOthers()
+        deviceID = device.id
         applyAudioSettings()
         startWordTracking()
         if settleFirst {
@@ -255,6 +266,21 @@ final class Reader: ObservableObject {
         setState(.preparing)
         fill()
         return true
+    }
+
+    /// The output was closed when this reading started (see `start`).
+    private var freshOutput = true
+
+    /// A reading is probably about to start (a tap or shortcut): open the
+    /// output now, while the text is still being found. Let go again soon if
+    /// nothing plays.
+    func prepareOutput() {
+        guard state == .idle, !testMuted, let device = audio.target(settings: settings),
+              device.id != audio.currentDevice || !audio.engine.isRunning else { return }
+        do {
+            try audio.prepare(device: device)
+            scheduleAudioRelease(after: 8)
+        } catch {}
     }
 
     func stop(resumeMedia: Bool = true) {
@@ -685,7 +711,8 @@ final class Reader: ObservableObject {
         // starts as fast as possible; every later one comes at all speeds.
         let also = i == leadInIndex ? [] : Array(Set(modeSpeeds.values.filter { abs($0 - primary) > 0.01 }))
         let kokoroSession = usesKokoro
-        let leadIn = i == leadInIndex ? 0.3 : 0
+        let leadIn = i == leadInIndex ? (freshOutput ? 0.3 : 0.05) : 0
+        let asked = Date()
         Task {
             let result: SpeechAudio?
             if kokoroSession {
@@ -694,6 +721,9 @@ final class Reader: ObservableObject {
                 result = await apple.synthesize(text, voiceID: settings.appleVoiceID, speed: 1)
             }
             guard id == readID else { return }
+            if i == leadInIndex {
+                Log.write("read: first piece voiced in \(Int(Date().timeIntervalSince(asked) * 1000)) ms (\(text.count) chars)")
+            }
             @MainActor func version(_ a: SpeechAudio) -> Version? {
                 guard let (buffer, shift) = audio.buffer(for: a, leadIn: leadIn) else { return nil }
                 let duration = Double(buffer.frameLength) / buffer.format.sampleRate

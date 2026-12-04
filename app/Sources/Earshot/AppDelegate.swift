@@ -264,6 +264,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let point = TextGrabber.pointer
         let grabber = self.grabber
         let started = Date()
+        // Open the earbuds' stream while the text is found (the grab runs off
+        // the main thread, so this overlaps it).
+        DispatchQueue.main.async { self.reader.prepareOutput() }
         Task.detached {
             let grab = await grabber.grab(unit, at: point)
             await MainActor.run {
@@ -729,6 +732,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                               paragraphsBefore: s.paragraphsBefore, paragraphsAfter: s.paragraphsAfter)
                     let text = TextPrep.apply(s.pronunciations, to: TextPrep.clean(g.text, options: s.textOptions))
                     var found = 0, missed = 0
+                    let began = Date()
+                    defer { Log.write("follow-test: \(Int(Date().timeIntervalSince(began) * 1000 / Double(max(1, found + missed)))) ms per word") }
                     for piece in TextPrep.pieces(text, technical: s.technicalText) where !piece.technical {
                         let ns = piece.text as NSString
                         var line = ""

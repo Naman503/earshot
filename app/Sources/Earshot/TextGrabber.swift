@@ -211,7 +211,13 @@ final class TextGrabber {
     func webGrab(_ unit: GrabUnit, web: AXUIElement, el: AXUIElement, at point: CGPoint) -> Grab? {
         // WebKit answers AXTextMarkerForPosition; Chromium doesn't, so walk the
         // element's lines and words to find the spot under the pointer.
-        guard let marker = paramValue(web, "AXTextMarkerForPosition", axPoint(point)) ?? markerByWalking(web: web, el: el, to: point)
+        // Last resort: the start of the tapped text itself. Its paragraph is
+        // still the right one to read, where giving up meant reading the
+        // screen (slower, a weaker highlight, side panels mixed in).
+        guard let marker = paramValue(web, "AXTextMarkerForPosition", axPoint(point))
+                ?? markerByWalking(web: web, el: el, to: point)
+                ?? (role(el) == "AXStaticText" ? paramValue(web, "AXTextMarkerRangeForUIElement", el)
+                        .flatMap { CFGetTypeID($0) == AXTextMarkerRangeGetTypeID() ? AXTextMarkerRangeCopyStartMarker($0 as! AXTextMarkerRange) as CFTypeRef : nil } : nil)
         else { return nil }
         var range: CFTypeRef?
         switch unit {
@@ -1431,13 +1437,24 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
 
     func pageBottom(below view: CGRect) -> CGFloat? {
         guard loaded, let el = runs.last?.element else { return nil }
+        // Asked for every word in the lower half of the window: reuse a fresh
+        // answer (it walks the page's last stretch) so word lookups stay quick.
+        if let c = bottomCache, c.view == view, Date().timeIntervalSince(c.at) < 0.35 { return c.bottom }
         // The reading's own column, so side panels and pop-ups don't count.
         let current = lastRange.flatMap { r in runs.first { NSMaxRange(r) > $0.start && r.location < $0.start + $0.length } }
         let column = (current?.element).flatMap { grabber.elementFrame($0) } ?? grabber.elementFrame(el)
         let content = (current ?? runs.last)?.element
-        return grabber.pageBottom(from: el, below: view, column: column.map { $0.minX...$0.maxX },
-                                  within: content.flatMap { grabber.scroller(of: $0) })
+        if scrollerAt.map({ Date().timeIntervalSince($0) > 5 }) ?? true {
+            scrollerBox = content.flatMap { grabber.scroller(of: $0) }
+            scrollerAt = Date()
+        }
+        let bottom = grabber.pageBottom(from: el, below: view, column: column.map { $0.minX...$0.maxX }, within: scrollerBox)
+        bottomCache = (view, bottom, Date())
+        return bottom
     }
+    private var bottomCache: (view: CGRect, bottom: CGFloat?, at: Date)?
+    private var scrollerBox: AXUIElement?
+    private var scrollerAt: Date?
 
     var debugRuns: String {
         let v = viewport() ?? .zero

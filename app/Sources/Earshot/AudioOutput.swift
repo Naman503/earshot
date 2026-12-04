@@ -102,7 +102,9 @@ final class AudioOutput: ObservableObject {
         componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_PeakLimiter,
         componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0))
     let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
-    private var currentDevice: AudioDeviceID = 0
+    private(set) var currentDevice: AudioDeviceID = 0
+    /// When the output stream last opened (earbuds wake up during the first moments).
+    private(set) var openedAt = Date.distantPast
 
     init() {
         engine.attach(player)
@@ -170,6 +172,7 @@ final class AudioOutput: ObservableObject {
             currentDevice = device.id
             engine.prepare()
             try engine.start()
+            openedAt = Date()
             Log.write("audio: playing on \(device.name) (\(device.kind))")
         }
     }
