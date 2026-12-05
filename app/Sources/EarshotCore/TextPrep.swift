@@ -9,6 +9,8 @@ public enum TextPrep {
         public var skipEmoji = true
         /// Say IDs, hashes, addresses, keys and long numbers briefly.
         public var shortenIDs = true
+        /// In ordinary sentences, say a long file path as just its file name.
+        public var shortenPaths = true
         public init() {}
     }
 
@@ -27,6 +29,7 @@ public enum TextPrep {
         if options.skipURLs {
             s = s.replacingOccurrences(of: #"https?://\S+|www\.\S+"#, with: " ", options: .regularExpression)
         }
+        if options.shortenPaths { s = shortenPaths(s) }
         if options.skipCitations {
             // [1], [12], [3, 4], [citation needed]
             s = s.replacingOccurrences(of: #"\[(\d+(,\s*\d+)*|citation needed|edit)\]"#, with: "", options: .regularExpression)
@@ -59,6 +62,13 @@ public enum TextPrep {
             lines[i] = !probe.isEmpty && (next.hasPrefix(probe) || rest.hasPrefix(String(next.prefix(30))) && !next.isEmpty) ? "" : rest
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// "/Users/me/project/Sources/App/Reader.swift" → "Reader.swift": a path
+    /// with three or more parts, in the middle of a sentence. Dates (12/05/2026),
+    /// "and/or" and web addresses are left alone.
+    public static func shortenPaths(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(?<![\w:/.])(?:~|\.{1,2})?(?:/[\w.@+-]+){2,}/([\w.@+-]+)"#, with: "$1", options: .regularExpression)
     }
 
     /// Things that are there to be copied, not heard, said briefly: issue
@@ -264,12 +274,13 @@ extension TextPrep {
 
     /// What to do with code, commands, file paths and tool-call lines.
     public enum TechnicalText: String, CaseIterable, Codable, Sendable {
-        case fast, skip, read
+        case fast, skip, silent, read
 
         public var title: String {
             switch self {
             case .fast: "Read them very fast, with long paths shortened"
             case .skip: "Skip them (just say “code”)"
+            case .silent: "Skip them silently"
             case .read: "Read them like everything else"
             }
         }
@@ -301,6 +312,7 @@ extension TextPrep {
                 lastWasSkippedCode = false
                 continue
             }
+            if mode == .silent { continue }
             if mode == .skip {
                 if !lastWasSkippedCode { out.append(Piece(text: "Code.", paragraph: i, technical: false)) }
                 lastWasSkippedCode = true

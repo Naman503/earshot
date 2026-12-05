@@ -57,6 +57,10 @@ final class Settings: ObservableObject {
     @Published var autoScrollJumpOffPointer: Bool { didSet { save("autoScrollJumpOffPointer", autoScrollJumpOffPointer) } }
     /// Say IDs, hashes, addresses, keys and long numbers briefly.
     @Published var shortenIDs: Bool { didSet { save("shortenIDs", shortenIDs) } }
+    /// In ordinary sentences, say a long file path as just its file name.
+    @Published var shortenPaths: Bool { didSet { save("shortenPaths", shortenPaths) } }
+    /// Reading a text again carries on from the sentence where it was stopped.
+    @Published var resumeReading: Bool { didSet { save("resumeReading", resumeReading) } }
     /// Stop the voice engine (freeing ~0.8 GB) after this many idle minutes.
     @Published var sleepVoiceWhenIdle: Bool { didSet { save("sleepVoiceWhenIdle", sleepVoiceWhenIdle) } }
     @Published var sleepVoiceAfterMinutes: Int { didSet { save("sleepVoiceAfterMinutes", sleepVoiceAfterMinutes) } }
@@ -188,6 +192,8 @@ final class Settings: ObservableObject {
         let defaultColor: HighlightColor = style == .soft ? .accent : .yellow
         highlightColor = d.string(forKey: "highlightColor").flatMap(HighlightColor.init) ?? defaultColor
         shortenIDs = d.object(forKey: "shortenIDs") as? Bool ?? true
+        shortenPaths = d.object(forKey: "shortenPaths") as? Bool ?? true
+        resumeReading = d.object(forKey: "resumeReading") as? Bool ?? true
         sleepVoiceWhenIdle = d.object(forKey: "sleepVoiceWhenIdle") as? Bool ?? false
         sleepVoiceAfterMinutes = d.object(forKey: "sleepVoiceAfterMinutes") as? Int ?? 10
         highlightOffset = d.object(forKey: "highlightOffset") as? Double ?? 0
@@ -243,7 +249,35 @@ final class Settings: ObservableObject {
         o.skipCitations = skipCitations
         o.skipEmoji = skipEmoji
         o.shortenIDs = shortenIDs
+        o.shortenPaths = shortenPaths
         return o
+    }
+
+    /// The auto-read rules for Claude: the desktop app and claude.ai.
+    static let claudePatterns = ["app:Claude", "claude.ai"]
+
+    /// "Read new Claude replies by themselves": on when auto-read is on and
+    /// both Claude rules read new text. Turning it on adds the rules if needed;
+    /// turning it off leaves every other site's rule alone.
+    var autoReadClaude: Bool {
+        get {
+            autoReadEnabled && Self.claudePatterns.allSatisfy { p in
+                autoReadRules.contains { $0.pattern == p && $0.enabled && $0.newContent }
+            }
+        }
+        set {
+            var rules = autoReadRules
+            for p in Self.claudePatterns {
+                if let i = rules.firstIndex(where: { $0.pattern == p }) {
+                    rules[i].enabled = newValue
+                    if newValue { rules[i].newContent = true }
+                } else if newValue {
+                    rules.append(AutoReadRule(pattern: p, enabled: true, newContent: true, newPage: .nothing))
+                }
+            }
+            autoReadRules = rules
+            if newValue { autoReadEnabled = true }
+        }
     }
 
     func resetShortcuts() { shortcuts = Self.defaultShortcuts }

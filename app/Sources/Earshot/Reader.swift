@@ -113,6 +113,33 @@ final class Reader: ObservableObject {
         /// The page the reading came from, so the word highlight carries on after.
         var locator: WordLocator?
         var paragraphOf: [Int] = []
+        var resumeKey: String?
+    }
+
+    // MARK: Carry on where a reading was stopped
+
+    /// The text being read now, by its `ResumePlaces` key (nil for
+    /// notifications, samples and auto-read, which aren't worth returning to).
+    private var resumeKey: String?
+    /// The reading that last carried on from a saved place: tapping it again
+    /// right away means "no, from the top".
+    private var lastResumed: (key: String, at: Date)?
+    private lazy var resumePlaces: ResumePlaces = UserDefaults.standard.data(forKey: "resumePlaces")
+        .flatMap { try? JSONDecoder().decode(ResumePlaces.self, from: $0) } ?? ResumePlaces()
+
+    private func saveResumePlaces() {
+        guard !testMuted else { return }  // tests never change what's saved
+        UserDefaults.standard.set(try? JSONEncoder().encode(resumePlaces), forKey: "resumePlaces")
+    }
+
+    /// Called as a reading ends: remembers the sentence it stopped at, or
+    /// forgets the text once it was read to the end.
+    private func rememberPlace() {
+        guard let key = resumeKey, !chunks.isEmpty else { return }
+        resumeKey = nil
+        let before = resumePlaces
+        if index >= chunks.count - 1 { resumePlaces.forget(key) } else { resumePlaces.remember(key, index: index, total: chunks.count) }
+        if resumePlaces != before { saveResumePlaces() }
     }
 
     /// Reads `raw` aloud. `quiet` skips the on-screen "connect headphones"
@@ -160,8 +187,25 @@ final class Reader: ObservableObject {
         let fast = mapped.filter(\.technical).count
         if fast > 0 { Log.write("read: \(fast) of \(mapped.count) pieces are code/commands, read fast") }
         readStartedAt = Date()
-        let started = start(parts, at: 0, quiet: quiet, onFinish: onFinish)
+        // Stopped part-way through this same text before? Carry on from there,
+        // unless it was resumed a moment ago (a second tap = from the top).
+        let resumable = !source.hasPrefix("notification") && !source.hasPrefix("auto-read") && source != "sample" && source != "--say"
+        let key = ResumePlaces.key(for: parts)
+        var startAt = 0
+        if resumable, settings.resumeReading, let place = resumePlaces.place(for: key, total: parts.count) {
+            if let last = lastResumed, last.key == key, Date().timeIntervalSince(last.at) < 8 {
+                lastResumed = nil
+                Log.write("read: tapped again right after carrying on — starting from the top")
+            } else {
+                startAt = place
+                lastResumed = (key, Date())
+                Log.write("read: carrying on from sentence \(place + 1) of \(parts.count) (stopped there earlier)")
+            }
+        }
+        let started = start(parts, at: startAt, quiet: quiet, onFinish: onFinish)
         if started {
+            resumeKey = resumable ? key : nil
+            if startAt > 0, !quiet { flash("Carrying on where you stopped — tap again to start over") }
             self.locator = locator
             startWordTracking()
             self.onInterrupt = onInterrupt
@@ -179,7 +223,7 @@ final class Reader: ObservableObject {
     func snapshot() -> Snapshot? {
         guard isActive, !chunks.isEmpty else { return nil }
         return Snapshot(chunks: chunks, index: index, paused: state == .paused, technical: technical,
-                        locator: locator, paragraphOf: paragraphOf)
+                        locator: locator, paragraphOf: paragraphOf, resumeKey: resumeKey)
     }
 
     /// True while a notification is being read out (they may pause or duck
@@ -204,6 +248,7 @@ final class Reader: ObservableObject {
         // Back to the page: the word highlight picks up where it left off.
         locator = s.locator
         paragraphOf = s.paragraphOf
+        resumeKey = s.resumeKey
         startWordTracking()
         Log.write("read: resumed at sentence \(s.index + 1) of \(s.chunks.count)\(s.locator != nil ? ", with highlight" : "")")
         if s.paused { togglePause() }
@@ -288,6 +333,7 @@ final class Reader: ObservableObject {
         if isActive, !chunks.isEmpty {
             Log.write("read: ended at sentence \(min(index + 1, chunks.count)) of \(chunks.count)\(index >= chunks.count ? " (finished)" : " (stopped)")")
         }
+        rememberPlace()
         readID += 1
         playToken += 1
         audio.player.stop()

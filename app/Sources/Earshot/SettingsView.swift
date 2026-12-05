@@ -405,6 +405,11 @@ private struct AutoReadTab: View {
     var body: some View {
         Form {
             Section {
+                Toggle("Read new Claude replies by themselves", isOn: Binding(get: { settings.autoReadClaude }, set: { settings.autoReadClaude = $0 }))
+                Text("While Claude (the app or claude.ai) is in front, each new reply is read as soon as it stops changing — no tap. It waits for whatever you're already listening to.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
                 Toggle("Auto-read on these sites and apps", isOn: $settings.autoReadEnabled)
                 Text("Earshot checks the page you're looking at once a second. When new text appears and stops changing — a chat reply, a new message, a search answer — it reads just the new part. Your own typing is never read.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -688,6 +693,15 @@ private struct ReadingTab: View {
                 Toggle("Citation marks like [12]", isOn: $settings.skipCitations)
                 Toggle("Emoji", isOn: $settings.skipEmoji)
                 Toggle("Say IDs, hashes, IP addresses, keys and long numbers briefly", isOn: $settings.shortenIDs)
+                Toggle("Say a long file path as just its file name", isOn: $settings.shortenPaths)
+            }
+            Section {
+                Toggle("Carry on from where I stopped", isOn: $settings.resumeReading)
+            } header: {
+                Text("Reading the same text again")
+            } footer: {
+                Text("If you stopped part-way, the next tap on that text continues from the same sentence, even after restarting Earshot. Tap again within a few seconds to start from the top instead.")
+                    .font(.caption)
             }
             Section("Code, commands and file paths") {
                 Picker("When reading them", selection: $settings.technicalText) {

@@ -330,3 +330,66 @@ final class ProseAboutNoticesTests: XCTestCase {
         for l in lines { XCTAssertFalse(TextPrep.isChangeSummary(l), l) }
     }
 }
+
+final class SmartSkippingTests: XCTestCase {
+    func testLongPathsBecomeFileNames() {
+        XCTAssertEqual(TextPrep.shortenPaths("I changed /Users/me/project/Sources/App/Reader.swift today."),
+                       "I changed Reader.swift today.")
+        XCTAssertEqual(TextPrep.shortenPaths("See ~/Library/Logs/Earshot/earshot.log for it"), "See earshot.log for it")
+    }
+
+    func testDatesWebAddressesAndSlashesInProseAreKept() {
+        for text in ["Due 12/05/2026 at noon", "yes and/or no", "https://example.com/a/b/c", "a short app/Sources path"] {
+            XCTAssertEqual(TextPrep.shortenPaths(text), text)
+        }
+    }
+
+    func testPathOptionCanBeTurnedOff() {
+        var o = TextPrep.Options()
+        o.shortenPaths = false
+        XCTAssertTrue(TextPrep.clean("Open /Users/me/a/b/c.txt now", options: o).contains("/Users/me/a/b/c.txt"))
+        XCTAssertEqual(TextPrep.clean("Open /Users/me/a/b/c.txt now"), "Open c.txt now")
+    }
+
+    func testSilentModeDropsCodeWithoutAWord() {
+        let text = "Here is the fix.\ngit commit -m \"x\"\nnpm run build\nThat's all."
+        XCTAssertEqual(TextPrep.pieces(text, technical: .silent).map(\.text), ["Here is the fix.", "That's all."])
+    }
+}
+
+final class ResumePlacesTests: XCTestCase {
+    func testCarriesOnFromWhereItStopped() {
+        var r = ResumePlaces()
+        let key = ResumePlaces.key(for: ["a", "b", "c", "d", "e"])
+        r.remember(key, index: 2, total: 5)
+        XCTAssertEqual(r.place(for: key, total: 5), 2)
+        r.forget(key)
+        XCTAssertNil(r.place(for: key, total: 5))
+    }
+
+    func testIgnoresTheStartTheEndAndShortTexts() {
+        var r = ResumePlaces()
+        r.remember("k", index: 0, total: 10); XCTAssertNil(r.place(for: "k", total: 10))
+        r.remember("k", index: 9, total: 10); XCTAssertNil(r.place(for: "k", total: 10))
+        r.remember("k", index: 1, total: 3); XCTAssertNil(r.place(for: "k", total: 3))
+        r.remember("k", index: 4, total: 10); XCTAssertEqual(r.place(for: "k", total: 10), 4)
+        r.remember("k", index: 0, total: 10); XCTAssertNil(r.place(for: "k", total: 10), "stopping at the start forgets the old place")
+    }
+
+    func testOldPlacesExpireAndTheListStaysSmall() {
+        var r = ResumePlaces()
+        let old = Date(timeIntervalSinceNow: -8 * 86_400)
+        r.remember("old", index: 3, total: 10, now: old)
+        XCTAssertNil(r.place(for: "old", total: 10))
+        for i in 0..<70 { r.remember("k\(i)", index: 2, total: 10, now: Date(timeIntervalSinceNow: Double(i))) }
+        XCTAssertEqual(r.places.count, 60)
+        XCTAssertNil(r.places["old"])
+        XCTAssertNotNil(r.places["k69"])
+    }
+
+    func testKeyIsStableAndTellsTextsApart() {
+        XCTAssertEqual(ResumePlaces.key(for: ["Hello there.", "Bye."]), ResumePlaces.key(for: ["Hello there.", "Bye."]))
+        XCTAssertNotEqual(ResumePlaces.key(for: ["Hello there.", "Bye."]), ResumePlaces.key(for: ["Hello there. Bye."]))
+        XCTAssertNotEqual(ResumePlaces.key(for: ["a", "b"]), ResumePlaces.key(for: ["a", "c"]))
+    }
+}
