@@ -532,6 +532,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     try? text.write(to: url, atomically: true, encoding: .utf8)
                     Log.write("dump-text: \(text.count) chars")
                 }
+            case "--message-probe":
+                let grabber = self.grabber
+                Task.detached { Log.write("message-probe:\n" + grabber.messageProbe(inApp: value)) }
             case "--watch-probe":
                 // URL + cost of fetching the whole page text, for auto-read tuning.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -539,6 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         let t0 = Date()
                         let info = self.grabber.pageInfo(inApp: value)
                         Log.write("watch-probe: url=\(info?.url ?? "nil") chars=\(info?.text.count ?? -1) in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+                        try? info?.text.write(to: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Earshot/watch-text.txt"), atomically: true, encoding: .utf8)
                     }
                 }
             case "--para-test":

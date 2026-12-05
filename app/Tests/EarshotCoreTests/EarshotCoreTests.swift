@@ -393,3 +393,14 @@ final class ResumePlacesTests: XCTestCase {
         XCTAssertNotEqual(ResumePlaces.key(for: ["a", "b"]), ResumePlaces.key(for: ["a", "c"]))
     }
 }
+
+final class ChatNoiseTests: XCTestCase {
+    func testStatusLinesAndRelativeTimesAreNotRead() {
+        XCTAssertNil(TextDiff.speakable("ThinkingrunningThinking", typed: nil))
+        XCTAssertNil(TextDiff.speakable("57 minutes ago\nUndo\nReceived a message, ran 2 commands", typed: nil))
+        XCTAssertEqual(TextDiff.speakable("Thinking…\nThe deploy finished and all checks passed.\n2 minutes ago", typed: nil),
+                       "The deploy finished and all checks passed.")
+        XCTAssertEqual(TextDiff.speakable("Thinking about it more, the second plan is better.", typed: nil),
+                       "Thinking about it more, the second plan is better.")
+    }
+}

@@ -46,10 +46,22 @@ public enum TextDiff {
     public static func speakable(_ inserted: String, typed: String?, minLength: Int = 12) -> String? {
         var text = inserted
         if let typed, typed.count >= 4 { text = text.replacingOccurrences(of: typed, with: "\n") }
-        let lines = text.components(separatedBy: "\n")
+        let noise = [
+            #"^\d{1,2}:\d{2}(\s?[AaPp][Mm])?$"#,  // timestamps
+            // "5 minutes ago", "just now"
+            #"^((\d+|an?) (seconds?|minutes?|hours?|days?) ago|just now|now|yesterday)$"#,
+            // agent status rows under a reply
+            #"^(Received a message|Load earlier messages|Loading\.\.\.|Undo|Show more|Show less)\b"#,
+            // progress words, alone or run together ("ThinkingrunningThinking")
+            #"^((thinking|running|working|writing|searching|reading)[\s.…]*)+$"#,
+        ]
+        func isNoise(_ line: String) -> Bool {
+            if chrome.contains(line.lowercased()) { return true }
+            return noise.contains { line.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
+        }
+        let lines: [String] = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !chrome.contains($0.lowercased()) }
-            .filter { $0.range(of: #"^\d{1,2}:\d{2}(\s?[AaPp][Mm])?$"#, options: .regularExpression) == nil }  // timestamps
+            .filter { !$0.isEmpty && !isNoise($0) }
         let joined = lines.joined(separator: "\n")
         return joined.count >= minLength ? joined : nil
     }

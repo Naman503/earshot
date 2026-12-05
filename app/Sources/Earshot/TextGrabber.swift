@@ -690,10 +690,55 @@ final class TextGrabber {
         }
         if let web, let text = webText(web) {
             let url = (attr(web, "AXURL") as? URL)?.absoluteString ?? attr(web, "AXURL") as? String
-            return PageSnapshot(app: appName, windowID: windowID, url: url, title: title, text: text, typed: typed)
+            // A chat app's conversation, when it has a container of its own:
+            // without it, opening a menu or switching the sidebar counted as
+            // "new text" and was read aloud.
+            let chat = transcriptText(web: web, windowID: windowID)
+            return PageSnapshot(app: appName, windowID: windowID, url: url, title: title, text: chat ?? text, typed: typed)
         }
         return PageSnapshot(app: appName, windowID: windowID, url: nil, title: title,
                             text: collectText(win, limit: 30_000), typed: typed)
+    }
+
+    /// The hint Claude gives screen readers at the top of its message list.
+    private static let transcriptHint = "Use the up and down arrow keys to move between messages"
+    private var transcriptCache: [Int: AXUIElement] = [:]
+    private var transcriptSearched: [Int: Date] = [:]
+
+    /// The text of just the conversation (no sidebar, menus or message box),
+    /// for apps that mark their message list. Nil when there's no such list.
+    func transcriptText(web: AXUIElement, windowID: Int) -> String? {
+        func text(of el: AXUIElement) -> String? {
+            // U+FFFC marks embedded objects (buttons, blocks): treat as line breaks.
+            guard let raw = textInside(el, web: web)?.replacingOccurrences(of: "\u{FFFC}", with: "\n") else { return nil }
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.hasPrefix(Self.transcriptHint) ? t : nil
+        }
+        if let cached = transcriptCache[windowID] {
+            if let t = text(of: cached) { return t }
+            transcriptCache[windowID] = nil  // the app rebuilt its page
+        }
+        // Looking for it walks the page: at most once every few seconds.
+        if let last = transcriptSearched[windowID], Date().timeIntervalSince(last) < 4 { return nil }
+        transcriptSearched[windowID] = Date()
+        var queue = [web]
+        var visited = 0
+        var best: AXUIElement?
+        while !queue.isEmpty, visited < 4000 {
+            let el = queue.removeFirst()
+            visited += 1
+            if text(of: el) != nil {
+                // The smallest container that still holds the messages: step
+                // into a child only if it, too, starts with the hint and has
+                // more than the hint in it.
+                best = el
+                queue = children(el).filter { (text(of: $0)?.count ?? 0) > Self.transcriptHint.count + 20 }
+                continue
+            }
+            if best == nil { queue.append(contentsOf: children(el)) }
+        }
+        transcriptCache[windowID] = best
+        return best.flatMap(text)
     }
 
     private func webText(_ web: AXUIElement) -> String? {
@@ -772,6 +817,58 @@ final class TextGrabber {
         wins.forEach(walk)
         Log.write("findText: \(wins.count) windows, visited \(visited)")
         return found
+    }
+
+    /// Text of everything inside `el` (web content), via its text-marker range.
+    func textInside(_ el: AXUIElement, web: AXUIElement) -> String? {
+        guard let range = paramValue(web, "AXTextMarkerRangeForUIElement", el) else { return nil }
+        return paramString(web, "AXStringForTextMarkerRange", range)
+    }
+
+    /// Debug: how the named app marks assistant messages (the hidden
+    /// "Claude responded:" labels) and what surrounds the last ones.
+    func messageProbe(inApp name: String) -> String {
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.localizedName == name }
+        apps.forEach { enableWebAccessibility(pid: $0.processIdentifier) }
+        usleep(600_000)
+        var out: [String] = []
+        for app in apps {
+            let wins = (attr(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute) as? [AXUIElement]) ?? []
+            for win in wins {
+                var labels: [(el: AXUIElement, chain: [AXUIElement], web: AXUIElement?)] = []
+                var visited = 0
+                func walk(_ el: AXUIElement, _ chain: [AXUIElement], _ web: AXUIElement?) {
+                    guard visited < 40000 else { return }
+                    visited += 1
+                    let r = role(el)
+                    let w = r == "AXWebArea" ? el : web
+                    if r == "AXStaticText" {
+                        if let v = string(el, kAXValueAttribute), v.range(of: #"^(Claude responded|You said):"#, options: .regularExpression) != nil {
+                            labels.append((el, chain, w))
+                        }
+                        return
+                    }
+                    for c in children(el) { walk(c, chain + [el], w) }
+                }
+                walk(win, [], nil)
+                out.append("window “\(string(win, kAXTitleAttribute) ?? "")”: \(labels.count) labels, visited \(visited)")
+                if let web = largestWebArea(in: win) {
+                    let t0 = Date()
+                    let t = transcriptText(web: web, windowID: Int(CFHash(win)))
+                    let t1 = Date()
+                    _ = transcriptText(web: web, windowID: Int(CFHash(win)))
+                    out.append("  transcript: \(t.map { "\($0.count) chars" } ?? "none") found in \(Int(t1.timeIntervalSince(t0) * 1000)) ms, again in \(Int(Date().timeIntervalSince(t1) * 1000)) ms; ends “\((t ?? "").suffix(160).replacingOccurrences(of: "\n", with: "⏎"))”")
+                }
+                for l in labels.suffix(3) {
+                    out.append("  label “\((string(l.el, kAXValueAttribute) ?? "").prefix(70))” frame \(frame(l.el).map { "\($0)" } ?? "nil")")
+                    for (depth, a) in l.chain.reversed().prefix(7).enumerated() {
+                        let t = l.web.flatMap { textInside(a, web: $0) } ?? ""
+                        out.append("    up\(depth + 1) \(role(a) ?? "?")/\(string(a, kAXSubroleAttribute) ?? "") kids \(children(a).count) chars \(t.count) “\(t.prefix(60).replacingOccurrences(of: "\n", with: "⏎"))” … “\(t.suffix(50).replacingOccurrences(of: "\n", with: "⏎"))”")
+                    }
+                }
+            }
+        }
+        return out.joined(separator: "\n")
     }
 
     /// All text in the named app's windows, one text piece per line, with each
