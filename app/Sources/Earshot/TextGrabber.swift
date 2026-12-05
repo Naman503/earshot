@@ -641,6 +641,9 @@ final class TextGrabber {
         var typed: String?
         /// For a chat with its own message list: the latest reply, and whether it's finished.
         var chat: ChatState?
+        /// A chat app's window showing something other than a conversation
+        /// (settings, a menu page): nothing there is read by itself.
+        var chatAppOther = false
 
         var host: String? { url.flatMap { URL(string: $0)?.host } }
         /// Identifies "the same page": URL without fragment, else the window title.
@@ -696,8 +699,10 @@ final class TextGrabber {
             // without it, opening a menu or switching the sidebar counted as
             // "new text" and was read aloud.
             let chat = transcriptText(web: web, windowID: windowID)
+            let chatApp = appName == "Claude" || hadTranscript.contains(windowID) || url.flatMap { URL(string: $0)?.host } == "claude.ai"
             return PageSnapshot(app: appName, windowID: windowID, url: url, title: title, text: chat ?? text, typed: typed,
-                                chat: chat == nil ? nil : chatState(web: web, windowID: windowID))
+                                chat: chat == nil ? nil : chatState(web: web, windowID: windowID),
+                                chatAppOther: chat == nil && chatApp)
         }
         return PageSnapshot(app: appName, windowID: windowID, url: nil, title: title,
                             text: collectText(win, limit: 30_000), typed: typed)
@@ -893,7 +898,7 @@ final class TextGrabber {
         let from = items.indices.last { items[$0].text.trimmingCharacters(in: .whitespacesAndNewlines) == picked.final && $0 < sources.count }
             .map { sources[$0] } ?? []
         return ChatState(running: sessionRunning(web: web, windowID: windowID), final: picked.final, age: picked.age, tail: tail,
-                         locator: from.isEmpty ? nil : elementsLocator(web: web, roots: from))
+                         locator: from.isEmpty ? nil : elementsLocator(web: web, roots: from, column: list))
     }
 
     private func webText(_ web: AXUIElement) -> String? {
@@ -1105,6 +1110,9 @@ final class TextGrabber {
                 out.append("window url=\((attr(web, "AXURL") as? URL)?.absoluteString ?? "nil")")
                 if let c = chatState(web: web, windowID: id) {
                     out.append("  chat state: running=\(c.running.map(String.init) ?? "?") age=\(c.age.map(String.init) ?? "?") min, final \(c.final.count) chars “\(c.final.prefix(90).replacingOccurrences(of: "\n", with: "⏎"))”…“\(c.final.suffix(60).replacingOccurrences(of: "\n", with: "⏎"))”")
+                    let listEl = transcriptCache[id].flatMap { children($0).last }
+                    let area = listEl.map { elementsLocator(web: web, roots: [$0], column: $0) }?.visibleArea()
+                    out.append("  chat column: \(area.map { "x \(Int($0.minX))–\(Int($0.maxX)), y \(Int($0.minY))–\(Int($0.maxY))" } ?? "none"); whole page: \(visibleFrame(of: web).map { "x \(Int($0.minX))–\(Int($0.maxX))" } ?? "?")")
                 } else { out.append("  chat state: none") }
                 if let list = transcriptCache[id] {
                     func describe(_ el: AXUIElement, _ depth: Int) {
@@ -2039,10 +2047,20 @@ extension TextGrabber {
 
     /// The text pieces inside the given page elements, from the first one on
     /// (auto-read: the message it picked).
-    func elementsLocator(web: AXUIElement, roots: [AXUIElement]) -> WordLocator {
+    /// `column`: the chat's own panel. The page also holds a sidebar and side
+    /// panes; a glide scrolls whatever is under the pointer, so the visible
+    /// area is narrowed to the chat's column. With the pointer elsewhere, the
+    /// app's own "scroll into view" is used instead, which moves the chat.
+    func elementsLocator(web: AXUIElement, roots: [AXUIElement], column: AXUIElement? = nil) -> WordLocator {
         var pid: pid_t = 0
         AXUIElementGetPid(web, &pid)
-        return TextRunLocator(grabber: self, pid: pid, viewport: { [weak self] in self?.visibleFrame(of: web) }) { [self] in
+        let viewport: () -> CGRect? = { [weak self] in
+            guard let self, let v = self.visibleFrame(of: web) else { return nil }
+            guard let c = column.flatMap({ self.frame($0) }), c.width > 100 else { return v }
+            let narrowed = CGRect(x: c.minX, y: v.minY, width: c.width, height: v.height).intersection(v)
+            return narrowed.isNull || narrowed.width < 100 ? v : narrowed
+        }
+        return TextRunLocator(grabber: self, pid: pid, viewport: viewport) { [self] in
             var runs: [TextRunLocator.Run] = []
             var text = ""
             var length = 0

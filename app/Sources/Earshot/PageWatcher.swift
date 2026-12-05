@@ -291,6 +291,13 @@ final class PageWatcher: ObservableObject {
             changeStart = nil; navigated = false
             return
         }
+        if snap.chatAppOther {
+            // Settings or another non-conversation page of a chat app: keep
+            // up with it silently.
+            windowID = snap.windowID; key = snap.key; baseline = snap.text; latest = snap.text
+            changeStart = nil; navigated = false
+            return
+        }
 
         let now = Date()
         if snap.windowID != windowID {
@@ -445,6 +452,8 @@ final class PageWatcher: ObservableObject {
                 for (i, w) in probe.enumerated() {
                     if let r = locator.locate(w, next: i + 1 < probe.count ? probe[i + 1] : "") { found += 1; if first == nil { first = r } }
                 }
+                let area = locator.visibleArea()
+                Log.write("auto-read-test: …\(short): chat column \(area.map { "x \(Int($0.minX))–\(Int($0.maxX)), y \(Int($0.minY))–\(Int($0.maxY))" } ?? "-")")
                 Log.write("auto-read-test: …\(short): highlight: \(found) of \(probe.count) words found, first at \(first.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "-")")
             }
             note("…\(short): WOULD READ \(text.count) chars, \(took) ms after opening: “\(text.prefix(60).replacingOccurrences(of: "\n", with: " "))”…“\(text.suffix(40).replacingOccurrences(of: "\n", with: " "))”")
@@ -456,7 +465,15 @@ final class PageWatcher: ObservableObject {
             readingAuto = true
             auto = (session, hash)
             leftSession = false
-            if !dryRun { note("…\(short): reading finished reply, \(text.count) chars, \(took) ms after it showed") }
+            if !dryRun {
+                note("…\(short): reading finished reply, \(text.count) chars, \(took) ms after it showed")
+                if let locator = chat.locator {
+                    queue.async {
+                        let area = locator.visibleArea()
+                        Log.write("auto-read: follows the words inside \(area.map { "x \(Int($0.minX))–\(Int($0.maxX)), y \(Int($0.minY))–\(Int($0.maxY))" } ?? "the whole page")")
+                    }
+                } else { Log.write("auto-read: no word positions for this reply (no highlight)") }
+            }
         } else {
             if failed?.hash != hash { note("…\(short): reply ready but can't play now (no headphones?); trying again every few seconds") }
             failed = (hash, now)
