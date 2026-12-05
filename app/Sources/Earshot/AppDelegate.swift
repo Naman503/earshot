@@ -27,6 +27,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindow: NSWindow?
     private var bag = Set<AnyCancellable>()
 
+    /// A second copy started for a silent test (`open -n … --args --follow-test=…`).
+    /// It must not react to taps, keys or notifications: once a test copy and
+    /// the real one both started reading and ducking, their two audio taps fed
+    /// each other and hung coreaudiod for the whole Mac.
+    static let isSecondCopy = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").count > 1
+
     func applicationDidFinishLaunching(_ note: Notification) {
         Self.shared = self
         reader = Reader(settings: settings, audio: audio, kokoro: kokoro)
@@ -35,16 +41,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notifications.onBanner = { [weak self] in self?.announcer.handle($0) }
         pageWatcher = PageWatcher(settings: settings, reader: reader, grabber: grabber)
         macDictation = MacDictation(reader: reader)
-        macDictation.watchKeys()
         holdKeys = HoldKeys(settings: settings, reader: reader)
-        holdKeys.start()
+        if !Self.isSecondCopy {
+            macDictation.watchKeys()
+            holdKeys.start()
+        }
         HotKeys.onRelease = { [weak self] action in
             if action == .dictate { self?.macDictation.released() }
             if action == .boost { self?.boostReleased() }
         }
         Log.write("launch \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "") accessibility=\(AXIsProcessTrusted())")
+        if Self.isSecondCopy { Log.write("second copy: test mode, ignoring taps, keys and notifications") }
         watchForStalls()
-        dockSwipes.start()
+        if !Self.isSecondCopy { dockSwipes.start() }
         // A swipe that switched desktops can register as a tap a moment before
         // the switch: if reading started from a gesture just now, undo it.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -112,10 +121,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.perform(action)
         }
 
-        settings.$shortcuts.sink { [weak self] in self?.hotKeys.register($0) }.store(in: &bag)
+        if !Self.isSecondCopy {
+            settings.$shortcuts.sink { [weak self] in self?.hotKeys.register($0) }.store(in: &bag)
+        }
         settings.$readScope.sink { [weak self] in self?.grabber.readScope = $0 }.store(in: &bag)
         settings.$gestures.combineLatest(settings.$gesturesEnabled).sink { [weak self] gestures, enabled in
-            guard let self else { return }
+            guard let self, !Self.isSecondCopy else { return }
             if enabled {
                 self.trackpad.start(maxTaps: Self.maxTaps(gestures))
             } else {
@@ -149,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Trackpads go away across sleep and when a Magic Trackpad connects.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.restartTrackpad() }
+            MainActor.assumeIsolated { if !Self.isSecondCopy { self?.restartTrackpad() } }
         }
 
         // Wake up web-content accessibility in browsers and Electron apps ahead of the first tap.
@@ -161,8 +172,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             MainActor.assumeIsolated { _ = self?.grabber.enableWebAccessibility(pid: app.processIdentifier) }
         }
 
-        notifications.start()
-        pageWatcher.start()
+        if !Self.isSecondCopy {
+            notifications.start()
+            pageWatcher.start()
+        } else {
+            reader.testMuted = true  // a test copy never plays sound or touches media
+        }
         handleDebugArguments()
         if !AXIsProcessTrusted() { openSettings(tab: .general) }
     }
@@ -693,7 +708,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             self.reader.read(loc.text, source: "muted test", quiet: true, locator: loc.locator)
                             DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
                                 self.reader.stop()
-                                self.reader.testMuted = false
+                                self.reader.testMuted = Self.isSecondCopy
                             }
                         }
                     }
@@ -712,7 +727,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.reader.read("Testing how quickly the voice wakes up after it was put to sleep.", source: "wake test", quiet: true)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
                             self.reader.stop()
-                            self.reader.testMuted = false
+                            self.reader.testMuted = Self.isSecondCopy
                         }
                     }
                 }
@@ -854,7 +869,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 18.5) {
                         self.reader.stop()
-                        self.reader.testMuted = false
+                        self.reader.testMuted = Self.isSecondCopy
                     }
                 } }
             case "--settings":
@@ -863,6 +878,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.renderSettings(to: value) }
             case "--say":
                 waitForEngine { self.reader.read(value, source: "--say") }
+            case "--media-test":
+                // Silent: what counts as playing, and how loud it really is. Presses nothing.
+                Task.detached {
+                    Log.write("media-test: audio recording permission \(MediaControl.audioCaptureAllowed() ? "granted" : "not granted")")
+                    let open = MediaControl.playingProcesses()
+                    let peak = MediaControl.peakLevel(of: open.map(\.object))
+                    Log.write("media-test: open streams \(open.map(\.id)), peak \(peak.map { String(format: "%.4f", $0) } ?? "couldn't listen")")
+                    Log.write("media-test: would pause \(MediaControl.audibleApps())")
+                }
             case "--probe-hit":
                 // "App|fx,fy": grabs a paragraph at that fraction of the app's window
                 // (hit-testing that app even when it's behind), then locates its words.
@@ -1020,7 +1044,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     try? await Task.sleep(for: .seconds(1.5))
                     try? await self.demoStream?.stopCapture()
                     self.demoStream = nil
-                    self.reader.testMuted = false
+                    self.reader.testMuted = Self.isSecondCopy
                     Log.write("demo: saved \(movie.path)")
                 }
             }, onInterrupt: nil)

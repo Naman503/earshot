@@ -8,18 +8,105 @@ import Foundation
 final class MediaControl {
     private var pausedApps: [String] = []
 
-    /// Bundle ids of other processes currently sending audio to an output.
-    static func playingApps() -> [String] {
+    /// Bundle ids of other media apps currently sending audio to an output.
+    static func playingApps() -> [String] { playingProcesses().map(\.id) }
+
+    /// Media apps with an output stream running (it may be silent: a paused
+    /// browser tab can keep its stream open for a while).
+    nonisolated static func playingProcesses() -> [(object: AudioObjectID, id: String)] {
         let me = ProcessInfo.processInfo.processIdentifier
         return CoreAudioQuery.array(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList, of: AudioObjectID.self)
-            .compactMap { obj -> String? in
+            .compactMap { obj -> (AudioObjectID, String)? in
                 let running: UInt32 = CoreAudioQuery.get(obj, kAudioProcessPropertyIsRunningOutput, 0) ?? 0
                 let pid: pid_t = CoreAudioQuery.get(obj, kAudioProcessPropertyPID, pid_t(0)) ?? 0
                 guard running != 0, pid != me else { return nil }
-                return CoreAudioQuery.string(obj, kAudioProcessPropertyBundleID) ?? "pid \(pid)"
+                return (obj, CoreAudioQuery.string(obj, kAudioProcessPropertyBundleID) ?? "pid \(pid)")
             }
-            .filter { !Self.ignored.contains($0) }
+            .filter { isMedia($0.1) }
     }
+
+    /// The loudest sample `processes` play during `window` seconds, heard
+    /// through a private process tap (needs the audio recording permission).
+    /// Nil when it couldn't listen.
+    nonisolated static func peakLevel(of processes: [AudioObjectID], window: Double = 0.15) -> Float? {
+        guard !processes.isEmpty else { return 0 }
+        // Without the permission a tap still "works" but hears only silence.
+        guard audioCaptureAllowed() else { return nil }
+        let description = CATapDescription(stereoMixdownOfProcesses: processes)
+        description.name = "Earshot media check"
+        description.isPrivate = true
+        description.muteBehavior = .unmuted
+        var tap = AudioObjectID(kAudioObjectUnknown)
+        guard AudioHardwareCreateProcessTap(description, &tap) == noErr else { return nil }
+        defer { AudioHardwareDestroyProcessTap(tap) }
+        let config: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "Earshot Media Check",
+            kAudioAggregateDeviceUIDKey: "dev.naman.earshot.meter.\(UUID().uuidString)",
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString]],
+        ]
+        var device = AudioObjectID(kAudioObjectUnknown)
+        guard AudioHardwareCreateAggregateDevice(config as CFDictionary, &device) == noErr else { return nil }
+        defer { AudioHardwareDestroyAggregateDevice(device) }
+        final class Peak: @unchecked Sendable { var value: Float = 0; var callbacks = 0 }
+        let peak = Peak()
+        var proc: AudioDeviceIOProcID?
+        guard AudioDeviceCreateIOProcIDWithBlock(&proc, device, nil, { _, input, _, _, _ in
+            for buffer in UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input)) {
+                guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                for k in 0..<Int(buffer.mDataByteSize) / MemoryLayout<Float>.size { peak.value = max(peak.value, abs(data[k])) }
+            }
+            peak.callbacks += 1
+        }) == noErr, let proc else { return nil }
+        defer { AudioDeviceDestroyIOProcID(device, proc) }
+        guard AudioDeviceStart(device, proc) == noErr else { return nil }
+        Thread.sleep(forTimeInterval: window)
+        AudioDeviceStop(device, proc)
+        return peak.callbacks > 0 ? peak.value : nil
+    }
+
+    /// Whether the "record this computer's audio" permission is granted
+    /// (TCC's own preflight; there's no public call for this one).
+    nonisolated static func audioCaptureAllowed() -> Bool {
+        typealias Preflight = @convention(c) (CFString, CFDictionary?) -> Int
+        guard let handle = dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_NOW),
+              let sym = dlsym(handle, "TCCAccessPreflight") else { return true }
+        return unsafeBitCast(sym, to: Preflight.self)("kTCCServiceAudioCapture" as CFString, nil) == 0
+    }
+
+    /// The media apps actually making sound now. Falls back to "stream open"
+    /// when it can't listen (no permission).
+    nonisolated static func audibleApps() -> [String] {
+        let candidates = playingProcesses()
+        guard !candidates.isEmpty else { return [] }
+        guard let peak = peakLevel(of: candidates.map(\.object)) else {
+            Log.write("media: couldn't listen to \(candidates.map(\.id).joined(separator: ", ")); trusting its open stream")
+            return candidates.map(\.id)
+        }
+        if peak < 0.002 {
+            Log.write("media: \(candidates.map(\.id).joined(separator: ", ")) has a stream open but is silent — not pressing play/pause")
+            return []
+        }
+        return candidates.map(\.id)
+    }
+
+    /// Whether a process sending audio is a media player that answers play/pause.
+    /// System sounds don't: the notification chime (reported as a bare
+    /// "systemsoundserverd") once counted as "playing", so the play/pause key
+    /// went out with nothing playing and started paused music or a paused tab.
+    nonisolated static func isMedia(_ id: String) -> Bool {
+        guard id.contains("."), !id.hasPrefix("pid "), id != Bundle.main.bundleIdentifier else { return false }
+        if id.hasPrefix("com.apple.") { return appleMedia.contains(id) }
+        return !ignored.contains(id)
+    }
+
+    /// Apple's own processes that play media; every other com.apple one is a system sound.
+    nonisolated private static let appleMedia: Set<String> = [
+        "com.apple.Music", "com.apple.TV", "com.apple.podcasts", "com.apple.Safari",
+        "com.apple.WebKit.GPU", "com.apple.WebKit.WebContent", "com.apple.QuickTimePlayerX",
+        "com.apple.iBooksX", "com.apple.Photos", "com.apple.mediaplayback",
+    ]
 
     /// True when another app is recording from a microphone (a call, a voice note).
     nonisolated static func onCall() -> Bool {
@@ -35,16 +122,13 @@ final class MediaControl {
             }
     }
 
-    /// System sound sources that never respond to play/pause.
-    private static let ignored: Set<String> = [
-        "com.apple.audio.coreaudiod", "com.apple.systemsoundserverd", "com.apple.CoreSpeech",
-        "com.apple.SpeechSynthesisServerXPC", "com.apple.accessibility.heard", "com.apple.siri",
-    ]
+    /// Third-party sound sources that never respond to play/pause.
+    nonisolated private static let ignored: Set<String> = []
 
     /// Pauses whatever is playing. Returns true when something was paused.
     @discardableResult
     func pauseOthers() -> Bool {
-        let playing = Self.playingApps()
+        let playing = Self.audibleApps()
         guard !playing.isEmpty else { return false }
         Log.write("media: pausing \(playing.joined(separator: ", "))")
         Self.postPlayPause()
@@ -58,8 +142,9 @@ final class MediaControl {
         let apps = pausedApps
         pausedApps = []
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            let nowPlaying = Set(Self.playingApps())
-            guard nowPlaying.isDisjoint(with: apps) else { return }
+            // Someone already restarted it (or something else plays): leave it.
+            let open = Self.playingProcesses().filter { apps.contains($0.id) }
+            if !open.isEmpty, (Self.peakLevel(of: open.map(\.object)) ?? 1) >= 0.002 { return }
             Log.write("media: resuming \(apps.joined(separator: ", "))")
             Self.postPlayPause()
         }

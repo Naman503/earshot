@@ -220,7 +220,6 @@ final class Reader: ObservableObject {
             return false
         }
 
-        if effectiveMediaPolicy == .pauseAndResume, !testMuted, !media.hasPaused { media.pauseOthers() }
         // Earbuds only need a moment of silence to wake when their stream was
         // closed; with the output already open the first word can start at once.
         freshOutput = device.id != audio.currentDevice || !audio.engine.isRunning || Date().timeIntervalSince(audio.openedAt) < 1
@@ -239,6 +238,8 @@ final class Reader: ObservableObject {
         // opens (over half a second for Bluetooth earbuds that were let go),
         // instead of one after the other.
         fill()
+        // Checking whether other media really plays takes a moment; the voice is already on its way.
+        if effectiveMediaPolicy == .pauseAndResume, !testMuted, !media.hasPaused { media.pauseOthers() }
         do {
             try audio.prepare(device: device)
         } catch {

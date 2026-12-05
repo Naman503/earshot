@@ -15,11 +15,15 @@
 
   <!-- lines of text being read -->
   <g fill="#FFFFFF">
-    <rect x="96" y="150" width="150" height="26" rx="13" opacity="0.92"/>
+    <rect x="96" y="150" width="72" height="26" rx="13" opacity="0.95"/>
     <rect x="96" y="214" width="118" height="26" rx="13" opacity="0.55"/>
     <rect x="96" y="278" width="134" height="26" rx="13" opacity="0.32"/>
     <rect x="96" y="342" width="96"  height="26" rx="13" opacity="0.18"/>
   </g>
+
+  <!-- the word being read, under the highlight -->
+  <rect x="180" y="141" width="78" height="44" rx="10" fill="url(#wave)"/>
+  <rect x="190" y="150" width="58" height="26" rx="13" fill="#FFFFFF"/>
 
   <!-- the spoken word: a dot with sound arcs -->
   <circle cx="306" cy="246" r="26" fill="url(#wave)"/>
