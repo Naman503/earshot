@@ -759,6 +759,8 @@ final class TextGrabber {
         var age: Int?
         /// Debug: how the message list ends.
         var tail = ""
+        /// Finds the words of `final` on screen, for the follow-along highlight.
+        var locator: WordLocator?
     }
 
     private var currentRowCache: [Int: AXUIElement] = [:]
@@ -837,6 +839,8 @@ final class TextGrabber {
         // from the end and stop at the first real message. The very last item
         // is a footer box (recap, buttons, a time), never the message.
         var items: [(text: String, article: Bool)] = []
+        /// The page elements each item's text came from.
+        var sources: [[AXUIElement]] = []
         var footer = ""
         func isMessage(_ t: String) -> Bool { !ChatFinal.isToolRow(t) && ChatFooter.split(t).age == nil }
         let all = children(list)
@@ -850,34 +854,46 @@ final class TextGrabber {
                 let t = message(el)
                 if t.isEmpty { continue }
                 items.insert((t, false), at: 0)
+                sources.insert([el], at: 0)
                 if isMessage(t) { break }
                 continue
             }
-            if r.hasPrefix("You said") { items.insert((r, true), at: 0); break }
+            if r.hasPrefix("You said") { items.insert((r, true), at: 0); sources.insert([], at: 0); break }
             // A reply without tool use keeps its text inside the article,
             // after a hidden "Claude responded: …" heading; tool rows sit
             // between the paragraphs. Split it into runs of text.
             var kids = children(el)
             if kids.count == 1 { kids = children(kids[0]) }
             var blocks: [(text: String, article: Bool)] = [("Claude responded", true)]
+            var blockSources: [[AXUIElement]] = [[]]
             var run: [String] = []
-            func flush() { if !run.isEmpty { blocks.append((run.joined(separator: "\n"), false)); run = [] } }
+            var runSources: [AXUIElement] = []
+            func flush() {
+                if !run.isEmpty { blocks.append((run.joined(separator: "\n"), false)); blockSources.append(runSources) }
+                run = []
+                runSources = []
+            }
             for kid in kids {
                 let kr = raw(kid)
                 if kr.isEmpty { continue }
                 if role(kid) == "AXHeading", kr.hasPrefix("Claude responded") { continue }
                 if role(kid) == "AXButton" || isWidget(kr) || ChatFinal.isToolRow(kr) { flush(); continue }
-                run.append(contentsOf: lines(of: kid))
+                let l = lines(of: kid)
+                if !l.isEmpty { run.append(contentsOf: l); runSources.append(kid) }
             }
             flush()
             items.insert(contentsOf: blocks, at: 0)
+            sources.insert(contentsOf: blockSources, at: 0)
             if blocks.contains(where: { !$0.article && isMessage($0.text) }) { break scan }
         }
         if !footer.isEmpty { items.append((footer, false)) }
         guard !items.isEmpty else { return nil }
         let picked = ChatFinal.pick(items, footer: !footer.isEmpty)
         let tail = items.suffix(3).map { "[\($0.article ? "article" : "block") \($0.text.count)] …" + $0.text.suffix(50).replacingOccurrences(of: "\n", with: "⏎") }.joined(separator: "  ")
-        return ChatState(running: sessionRunning(web: web, windowID: windowID), final: picked.final, age: picked.age, tail: tail)
+        let from = items.indices.last { items[$0].text.trimmingCharacters(in: .whitespacesAndNewlines) == picked.final && $0 < sources.count }
+            .map { sources[$0] } ?? []
+        return ChatState(running: sessionRunning(web: web, windowID: windowID), final: picked.final, age: picked.age, tail: tail,
+                         locator: from.isEmpty ? nil : elementsLocator(web: web, roots: from))
     }
 
     private func webText(_ web: AXUIElement) -> String? {
@@ -2018,6 +2034,36 @@ extension TextGrabber {
         AXUIElementGetPid(el, &pid)
         return TextRunLocator(grabber: self, pid: pid, viewport: { [weak self] in self?.visibleFrame(of: el) }) {
             ([TextRunLocator.Run(element: el, start: 0, length: (text as NSString).length)], text, start)
+        }
+    }
+
+    /// The text pieces inside the given page elements, from the first one on
+    /// (auto-read: the message it picked).
+    func elementsLocator(web: AXUIElement, roots: [AXUIElement]) -> WordLocator {
+        var pid: pid_t = 0
+        AXUIElementGetPid(web, &pid)
+        return TextRunLocator(grabber: self, pid: pid, viewport: { [weak self] in self?.visibleFrame(of: web) }) { [self] in
+            var runs: [TextRunLocator.Run] = []
+            var text = ""
+            var length = 0
+            var visited = 0
+            func walk(_ e: AXUIElement) {
+                guard visited < 20000 else { return }
+                visited += 1
+                if role(e) == "AXStaticText" {
+                    let v = string(e, kAXValueAttribute) ?? ""
+                    let n = (v as NSString).length
+                    if n > 0 {
+                        runs.append(.init(element: e, start: length, length: n))
+                        text += v + "\n"
+                        length += n + 1
+                    }
+                    return
+                }
+                for c in readingChildren(e, role: role(e)) { walk(c) }
+            }
+            roots.forEach(walk)
+            return runs.isEmpty ? nil : (runs, text, 0)
         }
     }
 

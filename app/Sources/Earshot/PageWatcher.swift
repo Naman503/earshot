@@ -434,9 +434,22 @@ final class PageWatcher: ObservableObject {
         if dryRun {
             fakeUntil = now.addingTimeInterval(Double(text.count) / 150)
             started = true
+            // The follow-along highlight: are the first and last words found on the page?
+            let words = text.split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init)
+            let probe = Array(words.prefix(8)) + Array(words.suffix(4))
+            let locator = chat.locator
+            queue.async {
+                guard let locator else { Log.write("auto-read-test: …\(short): highlight: NO locator"); return }
+                var found = 0
+                var first: CGRect?
+                for (i, w) in probe.enumerated() {
+                    if let r = locator.locate(w, next: i + 1 < probe.count ? probe[i + 1] : "") { found += 1; if first == nil { first = r } }
+                }
+                Log.write("auto-read-test: …\(short): highlight: \(found) of \(probe.count) words found, first at \(first.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "-")")
+            }
             note("…\(short): WOULD READ \(text.count) chars, \(took) ms after opening: “\(text.prefix(60).replacingOccurrences(of: "\n", with: " "))”…“\(text.suffix(40).replacingOccurrences(of: "\n", with: " "))”")
         } else {
-            started = reader.read(text, source: "auto-read reply", quiet: true)
+            started = reader.read(text, source: "auto-read reply", quiet: true, locator: chat.locator)
         }
         if started {
             failed = nil
