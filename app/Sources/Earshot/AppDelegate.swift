@@ -878,6 +878,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         DispatchQueue.main.async { window.close() }
                     }
                 }
+            case "--late-voice":
+                // With --read-muted: the voice arrives this many ms late each time.
+                reader.debugVoiceDelay = (Double(value) ?? 0) / 1000
             case "--read-muted":
                 // "App": muted reading of a long paragraph in that app, with the page
                 // highlight, to measure what the app does while reading.

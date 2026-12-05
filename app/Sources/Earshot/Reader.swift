@@ -818,7 +818,22 @@ final class Reader: ObservableObject {
         }
     }
 
+    /// Test only: every piece of audio reaches the player this much late, as
+    /// when the voice can't keep up.
+    var debugVoiceDelay: TimeInterval = 0
+    private var debugDelayed = false
+
     private func scheduleReady() {
+        if debugVoiceDelay > 0, !debugDelayed {
+            let token = playToken
+            DispatchQueue.main.asyncAfter(deadline: .now() + debugVoiceDelay) { [weak self] in
+                guard let self, token == self.playToken else { return }
+                self.debugDelayed = true
+                self.scheduleReady()
+                self.debugDelayed = false
+            }
+            return
+        }
         let token = playToken
         var next = (scheduled.last ?? index - 1) + 1
         while next < chunks.count, next < index + lookahead {
@@ -839,6 +854,23 @@ final class Reader: ObservableObject {
             if let t0 = readStartedAt {
                 Log.write("read: first audio after \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
                 readStartedAt = nil
+            }
+            // With nothing queued (the start, or the voice fell behind and the
+            // sound ran dry), the player's clock has moved on past what was
+            // scheduled: this audio starts now, not where the last one ended.
+            // Without this the word highlight lost its place for good after
+            // the first gap.
+            // (A quick start has always left the highlight a touch ahead of
+            // the voice, by the third of a second the first sentence takes to
+            // make; that lead is kept, so only real gaps are corrected.)
+            if scheduled.isEmpty, let node = audio.player.lastRenderTime, node.isSampleTimeValid,
+               let now = audio.player.playerTime(forNodeTime: node), now.sampleTime > scheduledFrames {
+                let gap = now.sampleTime - scheduledFrames
+                let lead = min(gap, AVAudioFramePosition(0.35 * now.sampleRate))
+                if gap > lead {
+                    Log.write("highlight: the voice was \(Int(Double(gap) / now.sampleRate * 1000)) ms late; word timing moved along with it")
+                    scheduledFrames = now.sampleTime - lead
+                }
             }
             scheduled.append(i)
             chunkFrames[i] = (scheduledFrames, AVAudioFramePosition(buffer.frameLength))
