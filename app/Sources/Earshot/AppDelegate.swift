@@ -252,6 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .readNotification: announcer.readLatestOrAnswer()
         case .summarize: summarize()
         case .autoReadToggle: pageWatcher.togglePin()
+        case .autoReadOnOff: pageWatcher.toggleEnabled()
         case .clipboard:
             if let s = NSPasteboard.general.string(forType: .string), !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 reader.read(s, source: "clipboard")
@@ -370,6 +371,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(menu, "Read the clipboard", .clipboard)
         add(menu, "Summarize this page", .summarize)
         add(menu, pageWatcher.pinnedTitle.map { "Stop auto-reading “\($0.prefix(40))”" } ?? "Auto-read new text on this page", .autoReadToggle)
+        // Quick control over auto-read: off, on, or held for a while.
+        let auto = NSMenuItem(title: "Auto-read replies", action: #selector(menuAction(_:)), keyEquivalent: "")
+        auto.target = self
+        auto.representedObject = ReadAction.autoReadOnOff.rawValue
+        auto.state = settings.autoReadEnabled ? .on : .off
+        menu.addItem(auto)
+        if settings.autoReadEnabled {
+            let pause = NSMenuItem(title: pageWatcher.isPaused ? "Resume auto-read now" : "Pause auto-read for 1 hour",
+                                   action: #selector(pauseAutoRead), keyEquivalent: "")
+            pause.target = self
+            menu.addItem(pause)
+        }
         let more = NSMenuItem(title: "More ways to read", action: nil, keyEquivalent: "")
         let moreMenu = NSMenu()
         for action: ReadAction in [.section, .fromHere, .visible, .window] {
@@ -415,6 +428,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.target = self
         item.representedObject = action.rawValue
         menu.addItem(item)
+    }
+
+    @objc private func pauseAutoRead() {
+        if pageWatcher.isPaused { pageWatcher.resume() } else { pageWatcher.pause(minutes: 60) }
     }
 
     @objc private func menuAction(_ item: NSMenuItem) {
@@ -535,6 +552,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "--message-probe":
                 let grabber = self.grabber
                 Task.detached { Log.write("message-probe:\n" + grabber.messageProbe(inApp: value)) }
+            case "--chat-probe":
+                let grabber = self.grabber
+                Task.detached { Log.write("chat-probe:\n" + grabber.chatProbe(inApp: value)) }
             case "--watch-probe":
                 // URL + cost of fetching the whole page text, for auto-read tuning.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {

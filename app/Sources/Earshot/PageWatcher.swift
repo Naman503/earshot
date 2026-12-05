@@ -29,6 +29,45 @@ final class PageWatcher: ObservableObject {
     private var lastTyped: String?
     private var waiting: (text: String, source: String)?
 
+    /// Auto-read is held until this time ("Pause auto-read for an hour").
+    @Published private(set) var pausedUntil: Date?
+    var isPaused: Bool { pausedUntil.map { $0 > Date() } ?? false }
+
+    func pause(minutes: Int) {
+        pausedUntil = Date().addingTimeInterval(Double(minutes) * 60)
+        waiting = nil
+        if reader.isActive, readingAuto { reader.stop() }
+        reader.flash("Auto-read paused for \(minutes >= 60 ? "\(minutes / 60) hour\(minutes >= 120 ? "s" : "")" : "\(minutes) minutes")")
+    }
+
+    func resume() {
+        pausedUntil = nil
+        reader.flash("Auto-read is back on")
+    }
+
+    /// Switches auto-read on or off everywhere, stopping what it is reading.
+    func toggleEnabled() {
+        settings.autoReadEnabled.toggle()
+        pausedUntil = nil
+        if !settings.autoReadEnabled {
+            waiting = nil
+            if reader.isActive, readingAuto { reader.stop() }
+        }
+        reader.flash(settings.autoReadEnabled ? "Auto-read is on" : "Auto-read is off")
+        Log.write("auto-read: switched \(settings.autoReadEnabled ? "on" : "off")")
+    }
+
+    /// True while the reader is busy with something auto-read started.
+    private var readingAuto = false
+
+    // Chats with a message list of their own (Claude): only the final message
+    // of a finished reply is read, once.
+    private var chatSeen: [String: String] = UserDefaults.standard.dictionary(forKey: "autoReadChatSeen") as? [String: String] ?? [:]
+    private var chatPending: (session: String, hash: String, ticks: Int)?
+    private var chatPrimed = false
+    /// How old a finished reply may be and still be read when its session is opened.
+    private let chatFreshMinutes = 60
+
     private let settle: TimeInterval = 1.5
     private let streamingCap: TimeInterval = 45
 
@@ -80,9 +119,10 @@ final class PageWatcher: ObservableObject {
         // Something we held back while you were listening to something else.
         if let w = waiting, !reader.isActive {
             waiting = nil
-            reader.read(w.text, source: w.source, quiet: true)
+            readingAuto = reader.read(w.text, source: w.source, quiet: true)
         }
-        guard !busy, AXIsProcessTrusted(), pinned != nil || settings.autoReadEnabled else { return }
+        if !reader.isActive { readingAuto = false }
+        guard !busy, !isPaused, AXIsProcessTrusted(), pinned != nil || settings.autoReadEnabled else { return }
         let target: (pid_t, AXUIElement?)
         if let pinned {
             target = (pinned.pid, pinned.window)
@@ -137,6 +177,13 @@ final class PageWatcher: ObservableObject {
             : AutoReadRule.match(settings.autoReadRules, host: snap.host, app: snap.app)
         guard let rule else { reset(); return }
         if let t = snap.typed { lastTyped = t }
+        if let chat = snap.chat {
+            processChat(chat, session: snap.key, rule: rule)
+            // Keep the plain watcher's view current without reading from it.
+            windowID = snap.windowID; key = snap.key; baseline = snap.text; latest = snap.text
+            changeStart = nil; navigated = false
+            return
+        }
 
         let now = Date()
         if snap.windowID != windowID {
@@ -189,6 +236,37 @@ final class PageWatcher: ObservableObject {
         }
     }
 
+    /// A chat's latest reply: read its final message once it's finished, whether
+    /// it finished while you watched or you opened the session a while later.
+    /// Nothing is read while the reply is still being worked on.
+    private func processChat(_ chat: TextGrabber.ChatState, session: String, rule: AutoReadRule) {
+        guard rule.newContent else { return }
+        guard chat.done, !chat.final.isEmpty else { chatPending = nil; chatPrimed = true; return }
+        let hash = ResumePlaces.key(for: [chat.final])
+        guard chatSeen[session] != hash else { chatPending = nil; return }
+        // The same finished reply on two checks in a row: it has stopped changing.
+        if let p = chatPending, p.session == session, p.hash == hash {
+            chatPending = (session, hash, p.ticks + 1)
+        } else {
+            chatPending = (session, hash, 1)
+            return
+        }
+        chatPending = nil
+        chatSeen[session] = hash
+        if chatSeen.count > 300 { chatSeen = [session: hash] }
+        UserDefaults.standard.set(chatSeen, forKey: "autoReadChatSeen")
+        // What was already on screen when Earshot started isn't news.
+        guard chatPrimed else { chatPrimed = true; Log.write("auto-read: reply already there at launch, not read"); return }
+        guard chat.age <= chatFreshMinutes else {
+            Log.write("auto-read: finished reply is \(chat.age) min old, not read")
+            return
+        }
+        let cleaned = TextPrep.clean(chat.final, options: settings.textOptions)
+        guard let text = TextDiff.speakable(cleaned, typed: nil) else { return }
+        Log.write("auto-read: finished reply, \(text.count) chars (\(chat.age) min old)")
+        speak(text, source: "auto-read reply")
+    }
+
     private func newPage(_ text: String, action: NewPageAction) {
         let main = TextPrep.mainContent(TextPrep.clean(text, options: settings.textOptions))
         switch action {
@@ -212,7 +290,8 @@ final class PageWatcher: ObservableObject {
         if reader.isActive {
             waiting = (text, source)
         } else {
-            reader.read(text, source: source, quiet: true)
+            readingAuto = reader.read(text, source: source, quiet: true)
+            if readingAuto { reader.flash("Auto-reading — stop as usual, or pause auto-read from the menu") }
         }
     }
 }

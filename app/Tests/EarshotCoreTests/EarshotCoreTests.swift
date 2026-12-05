@@ -404,3 +404,27 @@ final class ChatNoiseTests: XCTestCase {
                        "Thinking about it more, the second plan is better.")
     }
 }
+
+final class ChatFooterTests: XCTestCase {
+    func testTimeLineMeansTheReplyIsFinished() {
+        XCTAssertEqual(ChatFooter.age(of: "just now"), 0)
+        XCTAssertEqual(ChatFooter.age(of: "40 seconds ago"), 0)
+        XCTAssertEqual(ChatFooter.age(of: "5 minutes ago"), 5)
+        XCTAssertEqual(ChatFooter.age(of: "an hour ago"), 60)
+        XCTAssertEqual(ChatFooter.age(of: "2 hours ago"), 120)
+        XCTAssertEqual(ChatFooter.age(of: "3 days ago"), 4320)
+    }
+
+    func testStatusRowsAndProseAreNotATime() {
+        for line in ["Thinking", "Ran 2 commands", "It was fixed 5 minutes ago by the deploy.", ""] {
+            XCTAssertNil(ChatFooter.age(of: line), line)
+        }
+    }
+
+    func testSplitTakesTheTimeOffTheEnd() {
+        let done = ChatFooter.split("The plan is written.\nYes, start\n\n58 minutes ago")
+        XCTAssertEqual(done.age, 58)
+        XCTAssertEqual(done.body, "The plan is written.\nYes, start")
+        XCTAssertNil(ChatFooter.split("Reading files\nrunning").age)
+    }
+}

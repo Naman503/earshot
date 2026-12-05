@@ -141,6 +141,7 @@ private struct HowToTab: View {
             Section("Notifications and pages") {
                 row(.readNotification, "When it asks “Read it?”, this — or a four-finger tap, or saying “yes” — reads it.")
                 row(.autoReadToggle, "Keeps reading new text on this page as it appears.")
+                row(.autoReadOnOff, "Stops auto-read everywhere at once, or turns it back on.")
             }
             Section {
                 Text("Everything here can be changed under Keyboard shortcuts and Trackpad gestures.")

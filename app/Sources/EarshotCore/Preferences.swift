@@ -6,6 +6,7 @@ public enum ReadAction: String, CaseIterable, Codable, Sendable, Identifiable {
     case clipboard, readAgain
     case pauseResume, stop, nextSentence, previousSentence, nextParagraph, previousParagraph, faster, slower, boost
     case readNotification, summarize, autoReadToggle, dictate
+    case autoReadOnOff
     case slowMode
     case none
 
@@ -37,6 +38,7 @@ public enum ReadAction: String, CaseIterable, Codable, Sendable, Identifiable {
         case .summarize: "Summarize the page (or selection), then offer to read it"
         case .autoReadToggle: "Auto-read new text on this page (on / off)"
         case .dictate: "Mac dictation: hold to talk, or tap to start and stop"
+        case .autoReadOnOff: "Auto-read: switch on / off everywhere"
         case .none: "Nothing"
         }
     }

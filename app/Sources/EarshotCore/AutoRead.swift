@@ -67,6 +67,36 @@ public enum TextDiff {
     }
 }
 
+/// What a chat's message list says about its latest reply.
+public enum ChatFooter {
+    /// Minutes since the reply finished, from the time line a chat puts under a
+    /// finished reply ("just now", "5 minutes ago", "2 hours ago"); nil when
+    /// the line isn't such a time (the reply is still being worked on).
+    public static func age(of line: String) -> Int? {
+        let t = line.trimmingCharacters(in: .whitespaces).lowercased()
+        if t == "just now" || t == "now" { return 0 }
+        guard let re = try? NSRegularExpression(pattern: #"^(\d+|an?) (second|minute|hour|day)s? ago$"#),
+              let m = re.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)),
+              let nr = Range(m.range(at: 1), in: t), let ur = Range(m.range(at: 2), in: t) else { return nil }
+        let n = Int(t[nr]) ?? 1
+        switch t[ur] {
+        case "second": return 0
+        case "minute": return n
+        case "hour": return n * 60
+        default: return n * 1440
+        }
+    }
+
+    /// Splits the text under the last reply into its lines without the time
+    /// line; `age` is nil when no time line ends it.
+    public static func split(_ text: String) -> (body: String, age: Int?) {
+        var lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard let last = lines.last, let age = age(of: last) else { return (lines.joined(separator: "\n"), nil) }
+        lines.removeLast()
+        return (lines.joined(separator: "\n"), age)
+    }
+}
+
 /// What to do on a newly opened page.
 public enum NewPageAction: String, CaseIterable, Codable, Sendable {
     case nothing, firstParagraph, summary
