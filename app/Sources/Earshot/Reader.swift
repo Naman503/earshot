@@ -277,10 +277,10 @@ final class Reader: ObservableObject {
     func prepareOutput() {
         guard state == .idle, !testMuted, let device = audio.target(settings: settings),
               device.id != audio.currentDevice || !audio.engine.isRunning else { return }
-        do {
-            try audio.prepare(device: device)
-            scheduleAudioRelease(after: 8)
-        } catch {}
+        // Off the main thread: the grab's result and the voice request must not
+        // wait behind the earbuds waking up.
+        audio.openInBackground(device: device)
+        scheduleAudioRelease(after: 8)
     }
 
     func stop(resumeMedia: Bool = true) {
@@ -976,9 +976,8 @@ final class Reader: ObservableObject {
     private var releaseWork: DispatchWorkItem?
     private func scheduleAudioRelease(after seconds: Double) {
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.state == .idle || self.state == .paused, self.audio.engine.isRunning else { return }
-            self.audio.shutdown()
-            Log.write("audio: released the output device (nothing playing)")
+            guard let self, self.state == .idle || self.state == .paused else { return }
+            if self.audio.shutdown() { Log.write("audio: released the output device (nothing playing)") }
         }
         releaseWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)

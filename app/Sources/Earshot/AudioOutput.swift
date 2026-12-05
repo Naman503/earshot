@@ -160,8 +160,56 @@ final class AudioOutput: ObservableObject {
         return devices.first { isAllowed($0, settings: settings) && $0.transport != kAudioDeviceTransportTypeVirtual }
     }
 
+    /// Opening Bluetooth earbuds takes 0.3–0.9 s. `openInBackground` does it
+    /// here, off the main thread, so the text grab and the voice request aren't
+    /// held up behind it; `prepare` and `shutdown` wait for an open in progress.
+    private let openQueue = DispatchQueue(label: "earshot.audio-open", qos: .userInitiated)
+    private let openedLock = NSLock()
+    nonisolated(unsafe) private var openedInBackground: (id: AudioDeviceID, at: Date, name: String)?
+
+    /// Starts opening `device` now, without waiting. Harmless if `prepare` follows.
+    func openInBackground(device: OutputDevice) {
+        guard device.id != currentDevice || !engine.isRunning else { return }
+        let engine = engine, id = device.id, name = "\(device.name) (\(device.kind))"
+        nonisolated(unsafe) let unsafeEngine = engine
+        openQueue.async { [weak self] in
+            guard let self else { return }
+            Self.open(unsafeEngine, on: id)
+            guard unsafeEngine.isRunning else { return }
+            self.openedLock.lock()
+            self.openedInBackground = (id, Date(), name)
+            self.openedLock.unlock()
+        }
+    }
+
+    /// Waits for a background open, then takes over its result.
+    private func settleBackgroundOpen() {
+        openQueue.sync {}
+        openedLock.lock()
+        let opened = openedInBackground
+        openedInBackground = nil
+        openedLock.unlock()
+        if let opened, engine.isRunning {
+            currentDevice = opened.id
+            openedAt = opened.at
+            Log.write("audio: playing on \(opened.name)")
+        }
+    }
+
+    nonisolated private static func open(_ engine: AVAudioEngine, on id: AudioDeviceID) {
+        engine.stop()
+        var id = id
+        if let unit = engine.outputNode.audioUnit {
+            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                 &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+        }
+        engine.prepare()
+        try? engine.start()
+    }
+
     /// Starts the engine on `device`.
     func prepare(device: OutputDevice) throws {
+        settleBackgroundOpen()
         if device.id != currentDevice || !engine.isRunning {
             engine.stop()
             var id = device.id
@@ -244,10 +292,15 @@ final class AudioOutput: ObservableObject {
         return total
     }
 
-    func shutdown() {
+    /// Closes the output. True if it was open.
+    @discardableResult
+    func shutdown() -> Bool {
+        settleBackgroundOpen()
+        let wasRunning = engine.isRunning
         player.stop()
         engine.stop()
         currentDevice = 0
+        return wasRunning
     }
 
     /// Keeps ~100 ms before and ~140 ms after speech so fast reading stays tight
