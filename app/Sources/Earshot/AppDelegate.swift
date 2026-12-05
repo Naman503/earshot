@@ -21,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let notifications = NotificationWatcher()
     private(set) var pageWatcher: PageWatcher!
     private var autoReadNudge: AutoReadNudge?
+    private(set) var sessionWatcher: SessionWatcher!
+    private(set) var listeningQueue: ListeningQueue!
+    private var lastCue: [String: Date] = [:]
     private var testWatcher: PageWatcher?
     private var macDictation: MacDictation!
     private var holdKeys: HoldKeys!
@@ -42,6 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         announcer = Announcer(settings: settings, reader: reader)
         notifications.onBanner = { [weak self] in self?.announcer.handle($0) }
         pageWatcher = PageWatcher(settings: settings, reader: reader, grabber: grabber)
+        listeningQueue = ListeningQueue(reader: reader, persist: !Self.isSecondCopy)
+        sessionWatcher = SessionWatcher()
+        sessionWatcher.onFinished = { [weak self] in self?.sessionFinished($0) }
+        sessionWatcher.onResumed = { [weak self] in self?.listeningQueue.remove(session: $0) }
         macDictation = MacDictation(reader: reader)
         holdKeys = HoldKeys(settings: settings, reader: reader)
         if !Self.isSecondCopy {
@@ -79,7 +86,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        // How many finished replies are waiting in the listening queue.
+        listeningQueue.$items.receive(on: DispatchQueue.main).sink { [weak self] items in
+            let n = items.filter { !$0.heard }.count
+            self?.statusItem.button?.title = n > 0 ? " \(n)" : ""
+            self?.statusItem.button?.imagePosition = n > 0 ? .imageLeading : .imageOnly
+        }.store(in: &bag)
         statusItem.button?.image = NSImage(systemSymbolName: "headphones", accessibilityDescription: "Earshot")
         let menu = NSMenu()
         menu.delegate = self
@@ -178,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !Self.isSecondCopy {
             notifications.start()
             pageWatcher.start()
+            sessionWatcher.start()
         } else {
             reader.testMuted = true  // a test copy never plays sound or touches media
         }
@@ -256,6 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .summarize: summarize()
         case .autoReadToggle: pageWatcher.togglePin()
         case .autoReadOnOff: pageWatcher.toggleEnabled()
+        case .readLatestReply: readLatestReply()
+        case .playQueue: listeningQueue.playOrSkip()
         case .clipboard:
             if let s = NSPasteboard.general.string(forType: .string), !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 reader.read(s, source: "clipboard")
@@ -356,6 +372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func start(_ grab: Grab) {
         if settings.flashParagraph, let f = grab.frame { hud.flash(rect: f) }
         pageWatcher.userRead(grab.text)
+        listeningQueue.noteUserRead(grab.text)
         reader.read(grab.text, source: grab.source, locator: grab.locator)
     }
 
@@ -374,6 +391,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(menu, "Read under the pointer", .smartRead)
         add(menu, "Read the clipboard", .clipboard)
         add(menu, "Summarize this page", .summarize)
+        add(menu, "Read the latest reply", .readLatestReply)
+        let waiting = listeningQueue.waiting
+        if !waiting.isEmpty {
+            add(menu, "Play listening queue (\(waiting.count))", .playQueue)
+            let list = NSMenuItem(title: "Waiting replies", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for item in waiting {
+                let entry = NSMenuItem(title: String(SessionTranscript.shortName(item.title, words: 8).prefix(60)), action: #selector(playQueued(_:)), keyEquivalent: "")
+                entry.target = self
+                entry.representedObject = item.id
+                sub.addItem(entry)
+            }
+            sub.addItem(.separator())
+            let clear = NSMenuItem(title: "Clear the queue", action: #selector(clearQueue), keyEquivalent: "")
+            clear.target = self
+            sub.addItem(clear)
+            list.submenu = sub
+            menu.addItem(list)
+        }
         add(menu, pageWatcher.pinnedTitle.map { "Stop auto-reading “\($0.prefix(40))”" } ?? "Auto-read new text on this page", .autoReadToggle)
         // Quick control over auto-read: off, on, or held for a while.
         let auto = NSMenuItem(title: "Auto-read replies", action: #selector(menuAction(_:)), keyEquivalent: "")
@@ -432,6 +468,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.target = self
         item.representedObject = action.rawValue
         menu.addItem(item)
+    }
+
+    @objc private func playQueued(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String, let entry = listeningQueue.items.first(where: { $0.id == id }) else { return }
+        listeningQueue.play(entry)
+    }
+
+    @objc private func clearQueue() { listeningQueue.clear() }
+
+    /// A Claude session finished a turn: queue its reply and give the cue.
+    /// Nothing more is read unless you ask.
+    private func sessionFinished(_ f: SessionWatcher.Finished) {
+        Log.write("sessions: “\(f.title.prefix(50))” finished (\(f.text.count) chars)")
+        if settings.queueReplies { listeningQueue.add(f) }
+        guard settings.sessionDoneCue != "off" else { return }
+        // A session that ends turn after turn (a loop) cues once in a while.
+        if let last = lastCue[f.session], Date().timeIntervalSince(last) < 30 { return }
+        let spokeRecently = lastCue[f.session].map { Date().timeIntervalSince($0) < 300 } ?? false
+        lastCue[f.session] = Date()
+        let name = SessionTranscript.shortName(f.title)
+        let hint = settings.queueReplies ? settings.shortcuts[.playQueue].map { " — \(HotKeys.describe($0)) to listen" } ?? "" : ""
+        reader.flash("✓ \(name): finished\(hint)")
+        let claudeInFront = NSWorkspace.shared.frontmostApplication?.localizedName == "Claude"
+        // The name is said at most once in five minutes per session.
+        guard settings.sessionDoneCue == "speak", !spokeRecently, !reader.isActive, !claudeInFront, reader.canPlayNow else { return }
+        reader.read("\(name), done.", source: "cue", quiet: true)
+    }
+
+    /// The final reply of the chat in front, with the highlight; with no chat
+    /// in front, the most recent finished Claude reply.
+    private func readLatestReply() {
+        func fallback() {
+            guard let f = sessionWatcher.latest else { reader.flash("No reply found here"); return }
+            let text = SessionTranscript.speakable(f.text)
+            listeningQueue.noteUserRead(text)
+            reader.read("\(SessionTranscript.shortName(f.title, words: 6)).\n" + text, source: "latest reply")
+        }
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              AXIsProcessTrusted() else { fallback(); return }
+        pageWatcher.latestReply(pid: app.processIdentifier) { [weak self] chat in
+            guard let self else { return }
+            guard let chat, !chat.final.isEmpty else { fallback(); return }
+            let text = TextPrep.clean(chat.final, options: self.settings.textOptions)
+            self.pageWatcher.userRead(text)
+            self.listeningQueue.noteUserRead(text)
+            self.reader.read(text, source: "latest reply", locator: chat.locator)
+        }
     }
 
     @objc private func pauseAutoRead() {
@@ -598,6 +681,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let items = grabber.sidebarItems(inApp: value)
                     Log.write("sidebar-probe: \(items.count) rows\n" + items.map { "  \($0.role) “\($0.title.prefix(90))”" }.joined(separator: "\n"))
                 }
+            case "--latest-test":
+                // What the "read the latest reply" key would read in that app, logged only.
+                guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == value && $0.activationPolicy == .regular }) else { break }
+                let t0 = Date()
+                pageWatcher.latestReply(pid: app.processIdentifier) { chat in
+                    let ms = Int(Date().timeIntervalSince(t0) * 1000)
+                    guard let chat, !chat.final.isEmpty else { Log.write("latest-test: no chat reply found (\(ms) ms)"); return }
+                    Log.write("latest-test: \(chat.final.count) chars in \(ms) ms, highlight \(chat.locator != nil ? "yes" : "no"): “\(chat.final.prefix(70).replacingOccurrences(of: "\n", with: " "))”")
+                }
+            case "--sessions-test":
+                // Watches a folder of pretend transcripts and logs what the
+                // done cue and the queue would do. Nothing is saved.
+                let watcher = SessionWatcher(root: URL(fileURLWithPath: value))
+                watcher.onFinished = { [weak self] in self?.sessionFinished($0) }
+                watcher.onResumed = { [weak self] in
+                    Log.write("sessions: \($0) got a new prompt")
+                    self?.listeningQueue.remove(session: $0)
+                }
+                sessionWatcher = watcher
+                watcher.start()
             case "--nudge-test":
                 // Shows the auto-read card for a few seconds (for a screenshot).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.pageWatcher.debugShowNudge() }

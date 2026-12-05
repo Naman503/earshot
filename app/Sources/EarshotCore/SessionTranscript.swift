@@ -1,0 +1,97 @@
+import Foundation
+
+/// Reads the tail of a Claude session transcript (the .jsonl files Claude
+/// keeps under ~/.claude/projects): the session's title and whether its
+/// latest turn has finished, with the closing message.
+public enum SessionTranscript {
+    public enum State: Equatable, Sendable {
+        /// Nothing to say (no reply in the part that was read).
+        case unknown
+        /// A turn is in progress (you sent something, or tools are running).
+        case working
+        /// The latest turn ended with this message.
+        case finished(id: String, text: String)
+    }
+
+    /// `tail` is the end of the file; its first line may be cut and is skipped
+    /// when `partial` is set.
+    public static func parse(tail: String, partial: Bool = false) -> (title: String?, state: State) {
+        var title: String?
+        var state = State.unknown
+        var replyID: String?
+        var replyText: [String] = []
+        var lines = tail.split(separator: "\n", omittingEmptySubsequences: true)
+        if partial, !lines.isEmpty { lines.removeFirst() }
+        for line in lines {
+            guard let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let type = obj["type"] as? String else { continue }
+            if type == "custom-title", let t = obj["customTitle"] as? String, !t.isEmpty { title = t; continue }
+            if type == "ai-title", title == nil, let t = obj["aiTitle"] as? String, !t.isEmpty { title = t; continue }
+            guard type == "assistant" || type == "user", obj["isSidechain"] as? Bool != true,
+                  let message = obj["message"] as? [String: Any] else { continue }
+            let blocks = message["content"] as? [[String: Any]]
+            if type == "user" {
+                // Tool results are part of the turn; anything else starts a new one.
+                if let blocks, !blocks.isEmpty, blocks.allSatisfy({ $0["type"] as? String == "tool_result" }) { continue }
+                state = .working
+                replyID = nil
+                replyText = []
+                continue
+            }
+            let id = message["id"] as? String ?? obj["uuid"] as? String ?? ""
+            if id != replyID { replyID = id; replyText = [] }
+            for block in blocks ?? [] where block["type"] as? String == "text" {
+                if let t = block["text"] as? String, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { replyText.append(t) }
+            }
+            if message["stop_reason"] as? String == "end_turn", !replyText.isEmpty {
+                state = .finished(id: id, text: replyText.joined(separator: "\n\n"))
+            } else {
+                state = .working
+            }
+        }
+        return (title, state)
+    }
+
+    /// Markdown as plain lines to speak: no symbols, links as their words,
+    /// table rows as comma lists, code blocks left out.
+    public static func speakable(_ markdown: String) -> String {
+        var out: [String] = []
+        var inCode = false
+        for raw in markdown.components(separatedBy: "\n") {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") {
+                if !inCode { out.append("(code block)") }
+                inCode.toggle()
+                continue
+            }
+            if inCode || line.isEmpty { continue }
+            // Table rule lines (|---|---|).
+            if line.range(of: #"^\|?[\s:\-|]+\|[\s:\-|]*$"#, options: .regularExpression) != nil { continue }
+            if line.hasPrefix("|") {
+                line = line.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ", ")
+            }
+            line = line.replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"^(?:[-*+]|\d+[.)])\s+"#, with: "", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"^>\s?"#, with: "", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"(\*\*|__|\*|`|~~)"#, with: "", options: .regularExpression)
+            if !line.isEmpty { out.append(line) }
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// A session title short enough to say: no emoji, at most `words` words.
+    public static func shortName(_ title: String, words: Int = 4) -> String {
+        let plain = String(title.unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0) || $0 == " " || $0 == "-" || $0 == "." || $0 == "'"
+        }.map(Character.init))
+        // Cut at a bracket or colon first: "Story Factory dashboard (v2)".
+        let head = title.components(separatedBy: CharacterSet(charactersIn: "(:[")).first.map { part in
+            String(part.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == " " || $0 == "-" || $0 == "." || $0 == "'" }.map(Character.init))
+        } ?? plain
+        let source = head.trimmingCharacters(in: .whitespaces).count >= 3 ? head : plain
+        let parts = source.split(separator: " ").prefix(words)
+        return parts.isEmpty ? "A session" : parts.joined(separator: " ")
+    }
+}

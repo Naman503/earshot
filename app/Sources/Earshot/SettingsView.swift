@@ -142,6 +142,8 @@ private struct HowToTab: View {
                 row(.readNotification, "When it asks “Read it?”, this — or a four-finger tap, or saying “yes” — reads it.")
                 row(.autoReadToggle, "Keeps reading new text on this page as it appears.")
                 row(.autoReadOnOff, "Stops auto-read everywhere at once, or turns it back on.")
+                row(.readLatestReply, "Reads the final reply of the chat in front, with the highlight. With no chat in front, the most recent finished Claude reply.")
+                row(.playQueue, "Plays the Claude replies that finished while you were elsewhere, oldest first. Press again to skip to the next.")
             }
             Section {
                 Text("Everything here can be changed under Keyboard shortcuts and Trackpad gestures.")
@@ -405,6 +407,18 @@ private struct AutoReadTab: View {
 
     var body: some View {
         Form {
+            Section("When a Claude session finishes") {
+                Picker("Let me know", selection: $settings.sessionDoneCue) {
+                    Text("Say its name (“Mac storage cleanup, done”)").tag("speak")
+                    Text("Only a line on screen").tag("flash")
+                    Text("Nothing").tag("off")
+                }
+                Text("Works for every Claude session on this Mac, also ones you aren't looking at. The name is only spoken when nothing else is being read and Claude isn't the app in front.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Keep finished replies in a listening queue", isOn: $settings.queueReplies)
+                Text("Nothing is read by itself. Press \(settings.shortcuts[.playQueue].map(HotKeys.describe) ?? "the queue shortcut") to hear them in order; press it again to skip one. The menu bar icon shows how many are waiting.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section {
                 Toggle("Read new Claude replies by themselves", isOn: Binding(get: { settings.autoReadClaude }, set: { settings.autoReadClaude = $0 }))
                 Text("While Claude (the app or claude.ai) is in front, each new reply is read as soon as it stops changing — no tap. It waits for whatever you're already listening to.")

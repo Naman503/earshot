@@ -7,6 +7,7 @@ public enum ReadAction: String, CaseIterable, Codable, Sendable, Identifiable {
     case pauseResume, stop, nextSentence, previousSentence, nextParagraph, previousParagraph, faster, slower, boost
     case readNotification, summarize, autoReadToggle, dictate
     case autoReadOnOff
+    case readLatestReply, playQueue
     case slowMode
     case none
 
@@ -39,6 +40,8 @@ public enum ReadAction: String, CaseIterable, Codable, Sendable, Identifiable {
         case .autoReadToggle: "Auto-read new text on this page (on / off)"
         case .dictate: "Mac dictation: hold to talk, or tap to start and stop"
         case .autoReadOnOff: "Auto-read: switch on / off everywhere"
+        case .readLatestReply: "Read the latest reply in this chat"
+        case .playQueue: "Play the listening queue (again: skip to the next)"
         case .none: "Nothing"
         }
     }

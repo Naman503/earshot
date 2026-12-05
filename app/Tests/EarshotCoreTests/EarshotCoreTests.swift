@@ -480,3 +480,47 @@ final class ChatFinalTests: XCTestCase {
         }
     }
 }
+
+final class SessionTranscriptTests: XCTestCase {
+    private func line(_ type: String, _ content: String, stop: String? = nil, id: String = "m1", extra: String = "") -> String {
+        #"{"type":"\#(type)","message":{"id":"\#(id)","content":\#(content)\#(stop.map { #","stop_reason":"\#($0)""# } ?? "")}\#(extra)}"#
+    }
+
+    func testFinishedTurn() {
+        let tail = [
+            #"{"type":"custom-title","customTitle":"🔄 Make Story Factory fully Mac-free (Kaggle)"}"#,
+            line("user", #""do it""#),
+            line("assistant", #"[{"type":"tool_use","name":"Bash"}]"#, stop: "tool_use", id: "a"),
+            line("user", #"[{"type":"tool_result","content":"ok"}]"#),
+            line("assistant", #"[{"type":"text","text":"All done."}]"#, stop: "end_turn", id: "b"),
+            #"{"type":"system","subtype":"stop_hook_summary"}"#,
+        ].joined(separator: "\n")
+        let parsed = SessionTranscript.parse(tail: tail)
+        XCTAssertEqual(parsed.title, "🔄 Make Story Factory fully Mac-free (Kaggle)")
+        XCTAssertEqual(parsed.state, .finished(id: "b", text: "All done."))
+    }
+
+    func testWorkingAfterNewPromptAndDuringTools() {
+        let done = line("assistant", #"[{"type":"text","text":"Done."}]"#, stop: "end_turn")
+        XCTAssertEqual(SessionTranscript.parse(tail: done + "\n" + line("user", #""next""#)).state, .working)
+        XCTAssertEqual(SessionTranscript.parse(tail: done + "\n" + line("assistant", #"[{"type":"tool_use"}]"#, stop: "tool_use", id: "c")).state, .working)
+    }
+
+    func testSubagentLinesAndCutFirstLineAreIgnored() {
+        let tail = "tent\":\"cut line\"}\n"
+            + line("assistant", #"[{"type":"text","text":"Real answer."}]"#, stop: "end_turn", id: "x") + "\n"
+            + line("assistant", #"[{"type":"tool_use"}]"#, stop: "tool_use", id: "y", extra: #","isSidechain":true"#)
+        XCTAssertEqual(SessionTranscript.parse(tail: tail, partial: true).state, .finished(id: "x", text: "Real answer."))
+    }
+
+    func testSpeakableMarkdown() {
+        let md = "## Result\n\n**Fixed** the `parser`. See [the PR](https://x.y/1).\n\n| Item | Size |\n|---|---|\n| Logs | 2 GB |\n\n```bash\nrm -rf x\n```\n- one\n2. two"
+        XCTAssertEqual(SessionTranscript.speakable(md), "Result\nFixed the parser. See the PR.\nItem, Size\nLogs, 2 GB\n(code block)\none\ntwo")
+    }
+
+    func testShortName() {
+        XCTAssertEqual(SessionTranscript.shortName("🔄 Make Story Factory fully Mac-free (Kaggle + LLM fallbacks)"), "Make Story Factory fully")
+        XCTAssertEqual(SessionTranscript.shortName("✅ Mac storage cleanup"), "Mac storage cleanup")
+        XCTAssertEqual(SessionTranscript.shortName("💬"), "A session")
+    }
+}

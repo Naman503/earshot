@@ -61,6 +61,11 @@ final class Settings: ObservableObject {
     @Published var shortenPaths: Bool { didSet { save("shortenPaths", shortenPaths) } }
     /// Reading a text again carries on from the sentence where it was stopped.
     @Published var resumeReading: Bool { didSet { save("resumeReading", resumeReading) } }
+    /// When a Claude session finishes: "off", "flash" (a line on screen) or
+    /// "speak" (also its name, in two or three words).
+    @Published var sessionDoneCue: String { didSet { save("sessionDoneCue", sessionDoneCue) } }
+    /// Finished replies are kept in the listening queue.
+    @Published var queueReplies: Bool { didSet { save("queueReplies", queueReplies) } }
     /// Stop the voice engine (freeing ~0.8 GB) after this many idle minutes.
     @Published var sleepVoiceWhenIdle: Bool { didSet { save("sleepVoiceWhenIdle", sleepVoiceWhenIdle) } }
     @Published var sleepVoiceAfterMinutes: Int { didSet { save("sleepVoiceAfterMinutes", sleepVoiceAfterMinutes) } }
@@ -150,6 +155,8 @@ final class Settings: ObservableObject {
             .autoReadToggle: KeyCombo(keyCode: UInt32(kVK_ANSI_L), modifiers: ctrlOpt),
             .dictate: KeyCombo(keyCode: UInt32(kVK_ANSI_D), modifiers: ctrlOpt),
             .boost: KeyCombo(keyCode: UInt32(kVK_ANSI_F), modifiers: ctrlOpt),
+            .readLatestReply: KeyCombo(keyCode: UInt32(kVK_ANSI_E), modifiers: ctrlOpt),
+            .playQueue: KeyCombo(keyCode: UInt32(kVK_ANSI_Q), modifiers: ctrlOpt),
         ]
     }()
 
@@ -194,6 +201,8 @@ final class Settings: ObservableObject {
         shortenIDs = d.object(forKey: "shortenIDs") as? Bool ?? true
         shortenPaths = d.object(forKey: "shortenPaths") as? Bool ?? true
         resumeReading = d.object(forKey: "resumeReading") as? Bool ?? true
+        sessionDoneCue = d.string(forKey: "sessionDoneCue") ?? "speak"
+        queueReplies = d.object(forKey: "queueReplies") as? Bool ?? true
         sleepVoiceWhenIdle = d.object(forKey: "sleepVoiceWhenIdle") as? Bool ?? false
         sleepVoiceAfterMinutes = d.object(forKey: "sleepVoiceAfterMinutes") as? Int ?? 10
         highlightOffset = d.object(forKey: "highlightOffset") as? Double ?? 0

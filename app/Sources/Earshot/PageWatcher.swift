@@ -64,6 +64,22 @@ final class PageWatcher: ObservableObject {
 
     func debugShowNudge() { readingAuto = true }
 
+    /// The chat in the given app's front window, read on the watcher's own
+    /// queue (the page caches aren't safe from two threads).
+    func latestReply(pid: pid_t, then: @escaping (TextGrabber.ChatState?) -> Void) {
+        let grabber = self.grabber
+        queue.async {
+            _ = grabber.enableWebAccessibility(pid: pid)
+            var chat = grabber.pageSnapshot(pid: pid)?.chat
+            if chat == nil {
+                // A window seen for the first time needs a moment to expose its page.
+                usleep(450_000)
+                chat = grabber.pageSnapshot(pid: pid)?.chat
+            }
+            DispatchQueue.main.async { then(chat) }
+        }
+    }
+
     /// Stops what auto-read is reading now (it counts as heard).
     func stopAutoReading() {
         guard readingAuto, reader.isActive else { return }
