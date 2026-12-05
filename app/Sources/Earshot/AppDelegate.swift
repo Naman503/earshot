@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if action == .dictate { self?.macDictation.released() }
             if action == .boost { self?.boostReleased() }
         }
-        Log.write("launch \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "") accessibility=\(AXIsProcessTrusted())")
+        Log.write("launch \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "") accessibility=\(AXIsProcessTrusted()) keys=\(CGPreflightListenEventAccess())")
         if Self.isSecondCopy { Log.write("second copy: test mode, ignoring taps, keys and notifications") }
         watchForStalls()
         if !Self.isSecondCopy { dockSwipes.start() }

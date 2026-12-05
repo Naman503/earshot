@@ -20,8 +20,23 @@ final class HoldKeys {
         self.reader = reader
     }
 
+    private var waitingForPermission = false
+
     func start() {
         guard tap == nil else { return }
+        // Without Input Monitoring the tap is created but never hears a key.
+        // Ask once, then start as soon as it's granted (no relaunch needed).
+        guard CGPreflightListenEventAccess() else {
+            if !waitingForPermission {
+                waitingForPermission = true
+                Log.write("hold keys: Input Monitoring isn't granted — asking")
+                CGRequestListenEventAccess()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.start() }
+            return
+        }
+        if waitingForPermission { Log.write("hold keys: Input Monitoring granted, watching keys") }
+        waitingForPermission = false
         let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.flagsChanged.rawValue)
         let me = Unmanaged.passUnretained(self).toOpaque()
         tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,

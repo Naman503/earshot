@@ -76,6 +76,11 @@ final class MacDictation {
     /// so a deaf start is fixed whichever key you used. Needs Accessibility.
     func watchKeys() {
         guard tap == nil else { return }
+        // Needs Input Monitoring (HoldKeys asks for it); start once it's granted.
+        guard CGPreflightListenEventAccess() else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.watchKeys() }
+            return
+        }
         let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.flagsChanged.rawValue) | (1 << 14)  // 14 = system-defined
         let me = Unmanaged.passUnretained(self).toOpaque()
         tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
