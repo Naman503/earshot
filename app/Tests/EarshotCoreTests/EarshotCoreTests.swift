@@ -428,3 +428,55 @@ final class ChatFooterTests: XCTestCase {
         XCTAssertNil(ChatFooter.split("Reading files\nrunning").age)
     }
 }
+
+final class ChatFinalTests: XCTestCase {
+    func testLastMessageAfterToolRows() {
+        let picked = ChatFinal.pick([
+            ("Claude responded", true),
+            ("Next, the caches:", false),
+            ("Ran 2 commands", false),
+            ("Your Mac now has 28 GB free.\nClearing old jobs would free more.", false),
+        ])
+        XCTAssertEqual(picked.final, "Your Mac now has 28 GB free.\nClearing old jobs would free more.")
+        XCTAssertNil(picked.age)
+    }
+
+    func testSkipsNotesAndCardsAfterTheMessage() {
+        let picked = ChatFinal.pick([
+            ("The server is healthy.", false),
+            ("session-board its classic.Stop hook was skipped. \"x\" runs first and sent the event on past it.", false),
+            ("Message from nested session R & worldwide plan", false),
+            ("Background task stopped· Background shell command didn't finish", false),
+        ])
+        XCTAssertEqual(picked.final, "The server is healthy.")
+    }
+
+    func testFooterGivesAgeButIsNotTheMessage() {
+        let picked = ChatFinal.pick([
+            ("I've added it. Dubber now checks each new video.", false),
+            ("Dubber checks every video.\nRe-dub it?\nYes, re-dub it\nNot now\n5 minutes ago", false),
+        ], footer: true)
+        XCTAssertEqual(picked.final, "I've added it. Dubber now checks each new video.")
+        XCTAssertEqual(picked.age, 5)
+    }
+
+    func testFooterIsReadWhenNothingElseIs() {
+        let picked = ChatFinal.pick([("Claude responded", true), ("Ran 3 commands", false), ("All done.\nJust now", false)], footer: true)
+        XCTAssertEqual(picked.final, "All done.")
+        XCTAssertEqual(picked.age, 0)
+    }
+
+    func testNothingAfterYourOwnMessage() {
+        let picked = ChatFinal.pick([("An older answer.", false), ("You said: do the next thing", true), ("Ran a command", false)])
+        XCTAssertEqual(picked.final, "")
+    }
+
+    func testToolRows() {
+        for row in ["Ran 2 commands", "Read s3.png", "Edited 3 files", "Used project-memory", "Compacted session · from 367.7K tokens", "Suggested task Story Factory"] {
+            XCTAssertTrue(ChatFinal.isToolRow(row), row)
+        }
+        for text in ["Running the tests now.", "Ready when you are.", "Reading the log showed two problems, and both are fixed now."] {
+            XCTAssertFalse(ChatFinal.isToolRow(text), text)
+        }
+    }
+}

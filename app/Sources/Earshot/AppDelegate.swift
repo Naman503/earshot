@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private(set) var announcer: Announcer!
     let notifications = NotificationWatcher()
     private(set) var pageWatcher: PageWatcher!
+    private var autoReadNudge: AutoReadNudge?
+    private var testWatcher: PageWatcher?
     private var macDictation: MacDictation!
     private var holdKeys: HoldKeys!
     private var hud: HUD!
@@ -82,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
+        autoReadNudge = AutoReadNudge(watcher: pageWatcher) { [weak self] in self?.statusItem.button?.window?.frame }
 
         kokoro.start()
         HotKeys.onAction = { [weak self] action in
@@ -352,6 +355,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func start(_ grab: Grab) {
         if settings.flashParagraph, let f = grab.frame { hud.flash(rect: f) }
+        pageWatcher.userRead(grab.text)
         reader.read(grab.text, source: grab.source, locator: grab.locator)
     }
 
@@ -552,6 +556,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "--message-probe":
                 let grabber = self.grabber
                 Task.detached { Log.write("message-probe:\n" + grabber.messageProbe(inApp: value)) }
+            case "--autoread-test":
+                // "App|open:Title|wait:5|open:Other|wait:5": a silent copy of the
+                // auto-read watcher on that app (logs what it would read) while the
+                // steps open sidebar sessions by name. Nothing is spoken or saved.
+                let bits = value.components(separatedBy: "|")
+                let live = bits.contains("live:1")
+                let watcher = PageWatcher(settings: settings, reader: reader, grabber: grabber, testApp: bits[0], testLive: live)
+                testWatcher = watcher
+                if live { autoReadNudge = AutoReadNudge(watcher: watcher) { [weak self] in self?.statusItem.button?.window?.frame } }
+                watcher.start()
+                let grabber = self.grabber
+                Task {
+                    // The session that was open is put back at the end.
+                    let appName = bits[0]
+                    var home = await Task.detached { grabber.currentSidebarElement(inApp: appName) }.value
+                    for step in bits.dropFirst() {
+                        let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
+                        guard parts.count == 2 else { continue }
+                        if parts[0] == "stay" {
+                            home = nil  // leave the last opened session on screen
+                        } else if parts[0] == "wait" {
+                            try? await Task.sleep(nanoseconds: UInt64((Double(parts[1]) ?? 1) * 1_000_000_000))
+                        } else if parts[0] == "open" {
+                            let app = bits[0], needle = parts[1]
+                            let opened = await Task.detached { grabber.pressSidebarItem(inApp: app, containing: needle) }.value
+                            Log.write("auto-read-test: --- open “\(needle)” → \(opened.map { "“\($0.prefix(50))”" } ?? "NOT FOUND")")
+                        }
+                    }
+                    if let home {
+                        let back = await Task.detached { grabber.press(home.element) }.value
+                        Log.write("auto-read-test: --- back to “\(home.title.prefix(50))” \(back ? "ok" : "FAILED")")
+                    }
+                    Log.write("auto-read-test: finished")
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    exit(0)
+                }
+            case "--sidebar-probe":
+                let grabber = self.grabber
+                Task.detached {
+                    let items = grabber.sidebarItems(inApp: value)
+                    Log.write("sidebar-probe: \(items.count) rows\n" + items.map { "  \($0.role) “\($0.title.prefix(90))”" }.joined(separator: "\n"))
+                }
+            case "--nudge-test":
+                // Shows the auto-read card for a few seconds (for a screenshot).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.pageWatcher.debugShowNudge() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Earshot/nudge.png")
+                    Log.write("nudge-test: " + (self.autoReadNudge?.snapshot(to: url) ?? "none"))
+                }
+            case "--controls-probe":
+                let grabber = self.grabber
+                Task.detached { Log.write("controls-probe:\n" + grabber.controlsProbe(inApp: value)) }
             case "--chat-probe":
                 let grabber = self.grabber
                 Task.detached { Log.write("chat-probe:\n" + grabber.chatProbe(inApp: value)) }

@@ -97,6 +97,56 @@ public enum ChatFooter {
     }
 }
 
+/// Picks the message worth reading from the end of a chat's message list.
+public enum ChatFinal {
+    /// Rows that aren't the reply itself: tool summaries, notes from other sessions.
+    public static func isToolRow(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.hasPrefix("Message from nested session") || t.hasPrefix("Compacted session") || t.hasPrefix("Background task")
+            || t.hasPrefix("Suggested task") || t.hasPrefix("Suggesting task") { return true }
+        // A plugin's notice ("x: its Stop hook was skipped…"), whatever follows it.
+        if t.prefix(160).contains("hook was skipped") { return true }
+        guard t.count <= 240 else { return false }
+        return t.range(of: #"^(Ran|Read|Edited|Used|Searched|Wrote|Created|Fetched|Listed|Viewed|Updated|Loaded|Called|Thought|Opened|Deleted|Found)\b"#, options: .regularExpression) != nil
+    }
+
+    /// `items` are the last blocks of the list, oldest first; `article` marks
+    /// headings ("Claude responded", "You said"). Returns the latest reply's
+    /// final message ("" when the last thing is your own message or only tool
+    /// rows) and its age in minutes when a time line shows.
+    /// With `footer`, the last item is the box under the reply (a recap,
+    /// buttons, a time): it gives the age, and is read only if nothing else is.
+    public static func pick(_ items: [(text: String, article: Bool)], footer: Bool = false) -> (final: String, age: Int?) {
+        var age: Int?
+        var fallback = ""
+        for (index, item) in items.enumerated().reversed() {
+            let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { continue }
+            if footer, index == items.count - 1 {
+                let f = ChatFooter.split(text)
+                age = f.age
+                fallback = f.body
+                continue
+            }
+            if item.article {
+                // Your own message: whatever came before it is an older turn.
+                if text.hasPrefix("You said") { break }
+                continue
+            }
+            let footer = ChatFooter.split(text)
+            if let a = footer.age {
+                // A time row, alone or under a recap box; the message is above.
+                if age == nil { age = a }
+                if fallback.isEmpty { fallback = footer.body }
+                continue
+            }
+            if isToolRow(text) { continue }
+            return (text, age)
+        }
+        return (fallback, age)
+    }
+}
+
 /// What to do on a newly opened page.
 public enum NewPageAction: String, CaseIterable, Codable, Sendable {
     case nothing, firstParagraph, summary

@@ -142,6 +142,9 @@ final class Reader: ObservableObject {
         if resumePlaces != before { saveResumePlaces() }
     }
 
+    /// An allowed output (headphones, by default) is connected right now.
+    var canPlayNow: Bool { audio.target(settings: settings) != nil }
+
     /// Reads `raw` aloud. `quiet` skips the on-screen "connect headphones"
     /// reminder (for notifications). `onFinish` runs only when it reads to the end.
     @discardableResult
@@ -189,7 +192,8 @@ final class Reader: ObservableObject {
         readStartedAt = Date()
         // Stopped part-way through this same text before? Carry on from there,
         // unless it was resumed a moment ago (a second tap = from the top).
-        let resumable = !source.hasPrefix("notification") && !source.hasPrefix("auto-read") && source != "sample" && source != "--say"
+        let resumable = !source.hasPrefix("notification") && (!source.hasPrefix("auto-read") || source == "auto-read reply")
+            && source != "sample" && source != "--say"
         let key = ResumePlaces.key(for: parts)
         var startAt = 0
         if resumable, settings.resumeReading, let place = resumePlaces.place(for: key, total: parts.count) {

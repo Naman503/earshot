@@ -707,6 +707,7 @@ final class TextGrabber {
     private static let transcriptHint = "Use the up and down arrow keys to move between messages"
     private var transcriptCache: [Int: AXUIElement] = [:]
     private var transcriptSearched: [Int: Date] = [:]
+    private var hadTranscript = Set<Int>()
 
     /// The text of just the conversation (no sidebar, menus or message box),
     /// for apps that mark their message list. Nil when there's no such list.
@@ -722,7 +723,9 @@ final class TextGrabber {
             transcriptCache[windowID] = nil  // the app rebuilt its page
         }
         // Looking for it walks the page: at most once every few seconds.
-        if let last = transcriptSearched[windowID], Date().timeIntervalSince(last) < 4 { return nil }
+        // (A window that had a message list gets it back quickly after a session switch.)
+        let wait: TimeInterval = hadTranscript.contains(windowID) ? 0.4 : 4
+        if let last = transcriptSearched[windowID], Date().timeIntervalSince(last) < wait { return nil }
         transcriptSearched[windowID] = Date()
         var queue = [web]
         var visited = 0
@@ -741,42 +744,140 @@ final class TextGrabber {
             if best == nil { queue.append(contentsOf: children(el)) }
         }
         transcriptCache[windowID] = best
+        if best != nil { hadTranscript.insert(windowID) }
         return best.flatMap(text)
     }
 
     /// The latest reply in a chat's message list.
     struct ChatState {
-        /// The reply is complete: its footer (a time such as "just now") is showing.
-        var done: Bool
-        /// The final message of the latest reply (empty while it's being worked on).
+        /// The app says the session is still working (its sidebar row shows
+        /// "Running"); nil when the app doesn't say.
+        var running: Bool?
+        /// The final message of the latest reply ("" when there is none yet).
         var final: String
-        /// Minutes since it finished.
-        var age: Int
+        /// Minutes since it finished, when a time line shows under it.
+        var age: Int?
+        /// Debug: how the message list ends.
+        var tail = ""
     }
 
-    /// Reads the end of the message list: a finished reply is followed by a
-    /// footer whose last line is a time ("just now", "5 minutes ago"); while
-    /// the app is still working there are status rows instead.
+    private var currentRowCache: [Int: AXUIElement] = [:]
+    private var currentRowSearched: [Int: (at: Date, misses: Int)] = [:]
+
+    /// Whether the session on screen is still working, from its sidebar row
+    /// (the row marked as the current page ends with "Running" while it works).
+    func sessionRunning(web: AXUIElement, windowID: Int) -> Bool? {
+        func isCurrent(_ el: AXUIElement) -> Bool { string(el, "AXARIACurrent") == "page" }
+        var row = currentRowCache[windowID].flatMap { isCurrent($0) ? $0 : nil }
+        if row == nil {
+            // Walking the page costs; quick retries right after a switch, slow
+            // ones when there's no sidebar at all.
+            if let last = currentRowSearched[windowID], Date().timeIntervalSince(last.at) < (last.misses < 6 ? 0.25 : 5) { return nil }
+            var stack = [web]
+            var visited = 0
+            while let el = stack.popLast(), visited < 2500 {
+                visited += 1
+                let r = role(el)
+                if r == "AXLink" {
+                    if isCurrent(el) { row = el; break }
+                    continue
+                }
+                if r == "AXButton" || r == "AXStaticText" { continue }
+                stack.append(contentsOf: children(el).reversed())
+            }
+            currentRowCache[windowID] = row
+            // A few misses in a row are a switch in progress; more, no sidebar.
+            currentRowSearched[windowID] = (Date(), row != nil ? 0 : (currentRowSearched[windowID]?.misses ?? 0) + 1)
+        }
+        guard let row else { return nil }
+        let title = (string(row, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? string(row, kAXDescriptionAttribute).flatMap { $0.isEmpty ? nil : $0 }
+                     ?? textInside(row, web: web) ?? "").replacingOccurrences(of: "\u{FFFC}", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.hasSuffix("Running")
+    }
+
     func chatState(web: AXUIElement, windowID: Int) -> ChatState? {
         guard let container = transcriptCache[windowID],
               let list = children(container).last(where: { !children($0).isEmpty && (textInside($0, web: web)?.count ?? 0) > 60 }) else { return nil }
         func text(_ el: AXUIElement) -> String {
             (textInside(el, web: web) ?? "").replacingOccurrences(of: "\u{FFFC}", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        // Only the last few items matter; long chats have hundreds.
-        let items = children(list).suffix(8).map { (el: $0, text: text($0), article: string($0, kAXSubroleAttribute) == "AXDocumentArticle") }
-            .filter { !$0.text.isEmpty }
-        guard let last = items.last else { return nil }
-        // Your own message just sent also ends with a time ("Just now"): that
-        // is a message waiting for its reply, not a finished reply.
-        let footer = ChatFooter.split(last.text)
-        guard !last.article, let age = footer.age else { return ChatState(done: false, final: "", age: 0) }
-        // The message is the block before the footer (after the hidden
-        // "Claude responded" heading and tool rows); without a separate
-        // footer block, it's this last block itself.
-        let before = items.dropLast()
-        if let previous = before.last, !previous.article { return ChatState(done: true, final: previous.text, age: age) }
-        return ChatState(done: true, final: footer.body, age: age)
+        func raw(_ el: AXUIElement) -> String { (textInside(el, web: web) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        /// Tool rows and cards start with an embedded object, not with text.
+        func isWidget(_ r: String) -> Bool { r.hasPrefix("\u{FFFC}") }
+        /// One paragraph-level block of a message as lines to speak.
+        func lines(of block: AXUIElement) -> [String] {
+            switch role(block) {
+            case "AXButton":
+                return []
+            case "AXList":
+                // A list of buttons is a widget (changed files), not text.
+                return children(block).filter { item in children(item).first.map { role($0) != "AXButton" } ?? true }
+                    .map { text($0) }.filter { !$0.isEmpty }
+            case "AXTable":
+                return children(block).filter { role($0) == "AXRow" }
+                    .map { row in children(row).map { text($0) }.filter { !$0.isEmpty }.joined(separator: ", ") }.filter { !$0.isEmpty }
+            default:
+                let r = raw(block)
+                return r.isEmpty || isWidget(r) ? [] : [text(block)]
+            }
+        }
+        /// A message block: step through its wrappers to the paragraphs.
+        func message(_ el: AXUIElement) -> String {
+            var node = el
+            for _ in 0..<3 {
+                let kids = children(node)
+                guard kids.count == 1, role(kids[0]) == "AXGroup", (string(kids[0], kAXSubroleAttribute) ?? "").isEmpty else { break }
+                node = kids[0]
+            }
+            let kids = children(node)
+            if kids.isEmpty || kids.contains(where: { role($0) == "AXStaticText" }) { return text(node) }  // one paragraph
+            return kids.flatMap(lines).joined(separator: "\n")
+        }
+        // Only the last few items matter; long chats have hundreds. Walk back
+        // from the end and stop at the first real message. The very last item
+        // is a footer box (recap, buttons, a time), never the message.
+        var items: [(text: String, article: Bool)] = []
+        var footer = ""
+        func isMessage(_ t: String) -> Bool { !ChatFinal.isToolRow(t) && ChatFooter.split(t).age == nil }
+        let all = children(list)
+        scan: for (index, el) in all.enumerated().suffix(10).reversed() {
+            let r = raw(el)
+            if r.isEmpty { continue }
+            if index == all.count - 1, role(el) == "AXGroup", children(el).count >= 3 { footer = text(el); continue }
+            if isWidget(r) { continue }
+            let article = string(el, kAXSubroleAttribute) == "AXDocumentArticle"
+            guard article else {
+                let t = message(el)
+                if t.isEmpty { continue }
+                items.insert((t, false), at: 0)
+                if isMessage(t) { break }
+                continue
+            }
+            if r.hasPrefix("You said") { items.insert((r, true), at: 0); break }
+            // A reply without tool use keeps its text inside the article,
+            // after a hidden "Claude responded: …" heading; tool rows sit
+            // between the paragraphs. Split it into runs of text.
+            var kids = children(el)
+            if kids.count == 1 { kids = children(kids[0]) }
+            var blocks: [(text: String, article: Bool)] = [("Claude responded", true)]
+            var run: [String] = []
+            func flush() { if !run.isEmpty { blocks.append((run.joined(separator: "\n"), false)); run = [] } }
+            for kid in kids {
+                let kr = raw(kid)
+                if kr.isEmpty { continue }
+                if role(kid) == "AXHeading", kr.hasPrefix("Claude responded") { continue }
+                if role(kid) == "AXButton" || isWidget(kr) || ChatFinal.isToolRow(kr) { flush(); continue }
+                run.append(contentsOf: lines(of: kid))
+            }
+            flush()
+            items.insert(contentsOf: blocks, at: 0)
+            if blocks.contains(where: { !$0.article && isMessage($0.text) }) { break scan }
+        }
+        if !footer.isEmpty { items.append((footer, false)) }
+        guard !items.isEmpty else { return nil }
+        let picked = ChatFinal.pick(items, footer: !footer.isEmpty)
+        let tail = items.suffix(3).map { "[\($0.article ? "article" : "block") \($0.text.count)] …" + $0.text.suffix(50).replacingOccurrences(of: "\n", with: "⏎") }.joined(separator: "  ")
+        return ChatState(running: sessionRunning(web: web, windowID: windowID), final: picked.final, age: picked.age, tail: tail)
     }
 
     private func webText(_ web: AXUIElement) -> String? {
@@ -793,7 +894,12 @@ final class TextGrabber {
             let el = queue.removeFirst()
             visited += 1
             if role(el) == "AXWebArea" {
-                let n = webText(el)?.count ?? 0
+                let text = webText(el)
+                let n = text?.count ?? 0
+                // A chat app can show another page beside the chat (Claude's
+                // browser pane): the chat is the page we want, however long
+                // the other one is.
+                if text?.contains(Self.transcriptHint) == true { return el }
                 if n > (best?.1 ?? -1) { best = (el, n) }
                 if n >= 200 { continue }  // a real page; don't look inside it
             }
@@ -909,6 +1015,65 @@ final class TextGrabber {
         return out.joined(separator: "\n")
     }
 
+    /// Test rig: the clickable rows of the named app's sidebar (links and
+    /// buttons left of x = `maxX`), so a test can open sessions without the pointer.
+    func sidebarItems(inApp name: String, maxX: CGFloat = 520, minWidth: CGFloat = 60) -> [(title: String, role: String, element: AXUIElement)] {
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.localizedName == name }
+        apps.forEach { enableWebAccessibility(pid: $0.processIdentifier) }
+        var out: [(String, String, AXUIElement)] = []
+        for app in apps {
+            for win in (attr(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+                guard let web = largestWebArea(in: win), let wf = frame(win) else { continue }
+                var visited = 0
+                func walk(_ el: AXUIElement) {
+                    guard visited < 6000 else { return }
+                    visited += 1
+                    let r = role(el) ?? ""
+                    if r == "AXLink" || r == "AXButton" {
+                        if let f = frame(el), f.minX < wf.minX + maxX, f.width > minWidth {
+                            let t = (string(el, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 } ?? string(el, kAXDescriptionAttribute).flatMap { $0.isEmpty ? nil : $0 }
+                                     ?? textInside(el, web: web) ?? "").replacingOccurrences(of: "\u{FFFC}", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                            if t.count >= (minWidth == 0 ? 0 : 3), t.count <= 400 { out.append((t, r, el)) }
+                        }
+                        return
+                    }
+                    for c in children(el) { walk(c) }
+                }
+                walk(web)
+            }
+        }
+        return out
+    }
+
+    /// Debug: every link and button in the app's windows with its place and URL.
+    func controlsProbe(inApp name: String) -> String {
+        var out: [String] = []
+        for item in sidebarItems(inApp: name, maxX: 100000, minWidth: 0) {
+            let f = frame(item.element) ?? .zero
+            let url = (attr(item.element, kAXURLAttribute) as? URL)?.absoluteString ?? ""
+            let sel = attr(item.element, kAXSelectedAttribute) as? Bool
+            let cur = string(item.element, "AXARIACurrent") ?? ""
+            out.append("  \(item.role) x=\(Int(f.minX)) y=\(Int(f.minY)) w=\(Int(f.width)) “\(item.title.prefix(80))” \(url.suffix(50)) sel=\(sel.map(String.init) ?? "-") cur=\(cur)")
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// Test rig: the sidebar row of the session that's open now.
+    func currentSidebarElement(inApp name: String) -> (title: String, element: AXUIElement)? {
+        sidebarItems(inApp: name).first { string($0.element, "AXARIACurrent") == "page" }.map { ($0.title, $0.element) }
+    }
+
+    func press(_ element: AXUIElement) -> Bool {
+        AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+    }
+
+    /// Test rig: opens the sidebar row whose title contains `needle` (AXPress; the pointer doesn't move).
+    @discardableResult
+    func pressSidebarItem(inApp name: String, containing needle: String) -> String? {
+        guard let item = sidebarItems(inApp: name).first(where: { $0.title.localizedCaseInsensitiveContains(needle) }) else { return nil }
+        return AXUIElementPerformAction(item.element, kAXPressAction as CFString) == .success ? item.title : nil
+    }
+
     /// Debug: the chat's message list item by item, and the buttons on the page
     /// (to tell "still working" from "finished").
     func chatProbe(inApp name: String) -> String {
@@ -923,7 +1088,7 @@ final class TextGrabber {
                 _ = transcriptText(web: web, windowID: id)
                 out.append("window url=\((attr(web, "AXURL") as? URL)?.absoluteString ?? "nil")")
                 if let c = chatState(web: web, windowID: id) {
-                    out.append("  chat state: done=\(c.done) age=\(c.age) min, final \(c.final.count) chars “\(c.final.prefix(90).replacingOccurrences(of: "\n", with: "⏎"))”…“\(c.final.suffix(60).replacingOccurrences(of: "\n", with: "⏎"))”")
+                    out.append("  chat state: running=\(c.running.map(String.init) ?? "?") age=\(c.age.map(String.init) ?? "?") min, final \(c.final.count) chars “\(c.final.prefix(90).replacingOccurrences(of: "\n", with: "⏎"))”…“\(c.final.suffix(60).replacingOccurrences(of: "\n", with: "⏎"))”")
                 } else { out.append("  chat state: none") }
                 if let list = transcriptCache[id] {
                     func describe(_ el: AXUIElement, _ depth: Int) {
@@ -937,6 +1102,13 @@ final class TextGrabber {
                             describe(k, 2)
                             for g in children(k).prefix(4) { describe(g, 3) }
                         }
+                        // The last two real items in full depth.
+                        func deep(_ el: AXUIElement, _ depth: Int) {
+                            describe(el, depth)
+                            if depth < 8 { for c in children(el).prefix(12) { deep(c, depth + 1) } }
+                        }
+                        out.append("  --- deep:")
+                        for k in kids.filter({ !(textInside($0, web: web) ?? "").isEmpty }).suffix(2) { deep(k, 2) }
                     }
                 } else { out.append("  no message list") }
                 var buttons: [String] = []
