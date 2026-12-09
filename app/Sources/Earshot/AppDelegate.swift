@@ -739,6 +739,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         Log.write("speaker-test: with Read anyway the reading would play on \(self.audio.target(settings: self.settings)?.name ?? "none")")
                         self.audio.speakersAllowed = false
                         self.speakerCard.hide()
+                        // The next tap must ask again.
+                        self.reader.onNoOutput = { _ in Log.write("speaker-test: second tap asked again") }
+                        let second = self.reader.read("Another test sentence.", source: "web text markers")
+                        Log.write("speaker-test: second read started=\(second), allowed=\(self.audio.speakersAllowed)")
                     }
                 }
             case "--ready-test":

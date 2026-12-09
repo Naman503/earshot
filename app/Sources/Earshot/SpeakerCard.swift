@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 /// "No headphones connected" with a "Read anyway" button, next to the pointer.
-/// Read anyway plays this reading — and later ones in the same tab — on the
-/// Mac's own speakers.
+/// Read anyway plays this one reading on the Mac's own speakers; the next tap
+/// asks again.
 @MainActor
 final class SpeakerCard {
     private let panel: NSPanel
@@ -84,7 +84,7 @@ private struct SpeakerCardView: View {
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 1) {
                 Text("No headphones connected").lineLimit(1).fixedSize().font(.system(size: 12, weight: .semibold))
-                Text("Speakers, just for this tab").lineLimit(1).fixedSize().font(.system(size: 10.5)).foregroundStyle(.secondary)
+                Text("On the speakers, this time only").lineLimit(1).fixedSize().font(.system(size: 10.5)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 2)
             Button("Read anyway", action: model.readAnyway)

@@ -82,33 +82,9 @@ final class Reader: ObservableObject {
     /// No allowed output (no headphones) for a reading the user asked for:
     /// offer "Read anyway". `retry` reads it again once speakers are allowed.
     var onNoOutput: ((_ retry: @escaping () -> Void) -> Void)?
-    /// "Read anyway" was chosen in this tab (front app + window title).
-    private var speakersTab: (key: String, until: Date)?
-
-    /// The app and window (a browser tab's title) in front.
-    static func frontTabKey() -> String {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return "" }
-        let ax = AXUIElementCreateApplication(app.processIdentifier)
-        var win: CFTypeRef?
-        var title: CFTypeRef?
-        if AXUIElementCopyAttributeValue(ax, kAXFocusedWindowAttribute as CFString, &win) == .success, let w = win {
-            AXUIElementCopyAttributeValue(w as! AXUIElement, kAXTitleAttribute as CFString, &title)
-        }
-        return "\(app.bundleIdentifier ?? app.localizedName ?? "?")|\(title as? String ?? "")"
-    }
-
-    /// Allows the Mac's speakers for readings in the tab in front (2 hours at most).
-    func allowSpeakersHere() {
-        speakersTab = (Self.frontTabKey(), Date().addingTimeInterval(2 * 3600))
-        Log.write("output: speakers allowed for this tab (\(speakersTab!.key.prefix(80)))")
-    }
-
-    /// Keeps the speaker permission only while its tab is in front.
-    private func refreshSpeakerPermission() {
-        guard let t = speakersTab else { audio.speakersAllowed = false; return }
-        if Date() > t.until { speakersTab = nil; audio.speakersAllowed = false; return }
-        audio.speakersAllowed = Self.frontTabKey() == t.key
-    }
+    /// "Read anyway" was pressed: the next reading (only that one) may use
+    /// the Mac's speakers. Every other reading needs headphones again.
+    private var speakersOnce = false
     /// Listening stats for the Insights page.
     var insights: InsightsStore?
     /// When the current reading was asked for (to log how fast it started).
@@ -205,11 +181,14 @@ final class Reader: ObservableObject {
 
     private func readNow(_ raw: String, source: String, quiet: Bool, locator: WordLocator?,
                          onFinish: (() -> Void)?, onInterrupt: (() -> Void)?) -> Bool {
-        refreshSpeakerPermission()
+        // Speakers only for the one reading "Read anyway" was pressed for.
+        audio.speakersAllowed = speakersOnce
+        speakersOnce = false
+        if audio.speakersAllowed { Log.write("output: speakers allowed for this one reading") }
         if !quiet, audio.target(settings: settings) == nil, let ask = onNoOutput, !raw.isEmpty {
             ask { [weak self] in
                 guard let self else { return }
-                self.allowSpeakersHere()
+                self.speakersOnce = true
                 _ = self.readNow(raw, source: source, quiet: quiet, locator: locator, onFinish: onFinish, onInterrupt: onInterrupt)
             }
             return false
