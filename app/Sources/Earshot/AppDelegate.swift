@@ -1188,7 +1188,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         let words = text.split(separator: " ").count
                         let block = boxes.isEmpty ? nil : boxes.dropFirst().reduce(boxes[0]) { $0.union($1) }
                         // The highlight is right when every box sits inside the paragraph that was read.
-                        let ok = text.hasPrefix(expect) && boxes.count == words && block.map { abs($0.minY - f.minY) < 30 } == true
+                        let placed = text.hasPrefix(expect) && boxes.count == words && block.map { abs($0.minY - f.minY) < 30 } == true
+                        // Nothing after the reply: no buttons, no message box.
+                        let after = g?.after ?? ""
+                        let leaked = ["enable India", "Shiva will", "Draft message", "Type /"].filter { after.contains($0) }
+                        if needle.hasPrefix("The fifth") { Log.write("probe-suite: after the fifth paragraph: “\(after.prefix(120))”\(leaked.isEmpty ? "" : " — LEAKED \(leaked)")") }
+                        let ok = placed && leaked.isEmpty
                         if ok { good += 1 }
                         Log.write("probe-suite: \(ok ? "OK  " : "FAIL") tap \(at) on “\(needle)” → \(g?.source ?? "nothing") “\(text.prefix(40))” — \(boxes.count)/\(words) words placed, first at y \(Int(boxes.first?.minY ?? -1)) (text at y \(Int(f.minY)))")
                     }
@@ -1198,7 +1203,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "--probe-hit":
                 // "App|fx,fy": grabs a paragraph at that fraction of the app's window
                 // (hit-testing that app even when it's behind), then locates its words.
-                let bits = value.components(separatedBy: "|")
+                if value.hasSuffix("+ocr") { TextGrabber.debugForceOCR = true }
+                let bits = value.replacingOccurrences(of: "+ocr", with: "").components(separatedBy: "|")
                 let fr = (bits.count > 1 ? bits[1] : "0.6,0.45").components(separatedBy: ",").compactMap { Double($0) }
                 let grabber = self.grabber
                 Task.detached {
@@ -1208,8 +1214,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     Log.write("probe-hit: window \(w), point \(p)")
                     Log.write("probe-hit diagnose: \(grabber.diagnose(at: p))")
                     Log.write("probe-hit report: \(grabber.hitReport(at: p))")
+                    Log.write("probe-hit tree:\n\(grabber.treeReport(at: p))")
                     let g = await grabber.grab(.paragraph, at: p)
                     Log.write("probe-hit: source=\(g?.source ?? "nil") frame=\(String(describing: g?.frame)) text=\(g?.text.prefix(300) ?? "")")
+                    Log.write("probe-hit: text after ends with “\(g?.after?.suffix(160) ?? "")”")
                     if let loc = g?.locator, let text = g?.text {
                         var ok = 0, miss = 0, firstBox: CGRect?
                         var boxes: [String] = []

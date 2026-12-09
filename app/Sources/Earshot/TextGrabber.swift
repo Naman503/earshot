@@ -70,6 +70,18 @@ final class TextGrabber {
     func grab(_ unit: GrabUnit, at point: CGPoint) async -> Grab? {
         if unit == .selection { return selection() }
         if !Self.debugForceOCR, let g = axGrab(unit, at: point), !g.text.isEmpty { return g }
+        // Claude redraws its chat often (a reply streaming in, a session
+        // switching); for a moment the page is an empty shell. Look again
+        // twice before reading the screen.
+        if !Self.debugForceOCR {
+            for wait in [150, 300] {
+                try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000)
+                if let g = axGrab(unit, at: point), !g.text.isEmpty {
+                    Log.write("grab: page text found on a second look (after \(wait) ms)")
+                    return g
+                }
+            }
+        }
         Log.write("grab: no accessible text at \(point), trying OCR")
         return await ocrGrab(unit, at: point)
     }
@@ -1374,11 +1386,36 @@ final class TextGrabber {
         default:
             // The reading may expand to neighbouring paragraphs, so the word
             // boxes cover the whole page; the first match finds its own start.
+            // Below the reply sit buttons, the message box and status lines:
+            // what follows stops at the first of those.
+            let end = blocks.indices.dropFirst(i + 1).first { isControl(at: blocks[$0].rect, pid: pid) } ?? blocks.endIndex
+            if end < blocks.endIndex { Log.write("grab: screen text stops before “\(blocks[end].text.prefix(40))” (a control or the message box)") }
             return Grab(text: blocks[i].text, frame: blocks[i].rect, source: "OCR",
                         before: blocks[..<i].map(\.text).joined(separator: "\n"),
-                        after: blocks[(i + 1)...].map(\.text).joined(separator: "\n"),
-                        locator: locator(blocks[...], tapped: tappedIndex))
+                        after: blocks[(i + 1)..<end].map(\.text).joined(separator: "\n"),
+                        locator: locator(blocks[..<end], tapped: tappedIndex))
         }
+    }
+
+    /// True when the screen text at `rect` belongs to a control rather than
+    /// page text: a button, the message box, a toolbar, a menu.
+    private func isControl(at rect: CGRect, pid: pid_t) -> Bool {
+        var el: AXUIElement?
+        let app = AXUIElementCreateApplication(pid)
+        guard AXUIElementCopyElementAtPosition(app, Float(rect.minX + min(rect.width / 2, 20)), Float(rect.midY), &el) == .success,
+              let hit = el else { return false }
+        let controls: Set<String> = ["AXButton", "AXTextArea", "AXTextField", "AXToolbar", "AXPopUpButton", "AXMenuButton",
+                                     "AXCheckBox", "AXRadioButton", "AXComboBox", "AXMenuBar", "AXTabGroup"]
+        var cur: AXUIElement? = hit
+        var depth = 0
+        while let c = cur, depth < 8 {
+            let r = role(c) ?? ""
+            if controls.contains(r) { return true }
+            if r == "AXWebArea" { return false }
+            cur = attrElement(c, kAXParentAttribute)
+            depth += 1
+        }
+        return false
     }
 
     /// Screenshot of the topmost normal window under the pointer.
@@ -2239,6 +2276,25 @@ extension TextGrabber {
         let wins = (attr(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute) as? [AXUIElement]) ?? []
         guard let f = wins.compactMap({ frame($0) }).max(by: { $0.width * $0.height < $1.width * $1.height }) else { return nil }
         return (app.processIdentifier, f)
+    }
+
+    /// Debug: what lies under the element hit at `p`, a few levels down.
+    func treeReport(at p: CGPoint) -> String {
+        var el: AXUIElement?
+        let target = Self.testHitPID.map { AXUIElementCreateApplication($0) } ?? system
+        guard AXUIElementCopyElementAtPosition(target, Float(p.x), Float(p.y), &el) == .success, let hit = el else { return "no hit" }
+        var out: [String] = []
+        func dump(_ e: AXUIElement, _ depth: Int) {
+            guard out.count < 60 else { return }
+            let f = frame(e).map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "-"
+            let kids = children(e)
+            let t = (string(e, kAXValueAttribute) ?? "").prefix(30)
+            out.append(String(repeating: "  ", count: depth) + "\(role(e) ?? "?")/\(string(e, kAXSubroleAttribute) ?? "") [\(f)] kids=\(kids.count) “\(t)”")
+            guard depth < 7 else { return }
+            for c in kids.prefix(4) { dump(c, depth + 1) }
+        }
+        dump(hit, 0)
+        return out.joined(separator: "\n")
     }
 
     /// Debug: the screen box of the first page text containing `needle`.
