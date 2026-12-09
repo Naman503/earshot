@@ -57,10 +57,11 @@ Earshot is one app for all of it: point at any paragraph, tap the trackpad, and 
 | **Natural and fast** | Kokoro-82M runs locally on Apple Silicon (~12× real time, first words in ~0.3 s). Speech is generated at its natural pace and time-stretched with WSOLA, so words stay crisp at 2–3×. 28 English voices plus Hindi voices for Devanagari text, chosen per paragraph automatically. |
 | **Follow along** | The spoken word is highlighted on the page and the page auto-scrolls like a teleprompter — trigger line, glide distance and easing are all configurable. Click any word to jump the voice there. |
 | **Headphones only** | Never speaks on the Mac speakers unless you allow it. Pauses when headphones disconnect, resumes when they're back. |
-| **Notification announcer** | "WhatsApp. Rahul. Read it?" — answer yes/no by voice or a tap. Long messages are summarized on-device first. Playing media can duck or pause while a notification is read. |
+| **Notification announcer** | "WhatsApp. Rahul. Read it?" — answer with a four-finger tap or ⌃⌥N. Long messages are summarized on-device first. Playing media can duck or pause while a notification is read. |
 | **Media aware** | Other audio (videos, Spotify, calls) ducks while Earshot speaks and fades back after — or pauses outright, your choice. |
 | **Summaries** | A 3–5 sentence spoken gist of any page or selection from Apple's on-device model, then "Read the whole page?". |
 | **Auto-read** | New text on chosen sites or apps — a chat reply, a search answer — is read once it stops changing. Your own typing is never read. |
+| **Insights** | How long you listened today, this week and overall; words heard and how long reading them yourself would take; your listening pace; when in the day you listen; which apps it comes from; streaks; and how long the listening queue would take. Kept on your Mac only — counts, never the text. |
 | **Yours to tune** | Every shortcut and gesture is rebindable; voices, speeds, scrolling, highlight style, notification rules and text cleanup are all in Settings. |
 
 ## 🚀 Setup
@@ -98,7 +99,6 @@ open /Applications/Earshot.app
 |---|---|---|
 | **Accessibility** | Reading text under the pointer, trackpad gestures, the follow-along highlight | Yes |
 | **Screen Recording** | OCR fallback for images, PDFs and apps without accessible text | Optional |
-| **Microphone** | Answering "Read it?" by voice (yes/no is recognized on-device) | Optional |
 | **Audio capture** | Ducking other apps' audio while Earshot speaks | Optional |
 
 Each one is explained and linked from **Earshot → Settings → General**; everything optional degrades gracefully when not granted.
@@ -122,7 +122,8 @@ Every shortcut and gesture below is rebindable in Settings.
 | Slow / fast mode (hold, or toggle to stay) | configurable | |
 | Read the clipboard | ⌃⌥C | |
 | Read the last thing again | ⌃⌥Z | |
-| Mac dictation (hold to talk, or tap to start/stop) | ⌃⌥D | |
+| Read the latest reply in the chat in front | ⌃⌥E | |
+| Play the listening queue (again: skip to the next) | ⌃⌥Q | |
 | Auto-read new text on this page (on/off) | ⌃⌥L | |
 | Summarize the page or selection, then offer to read it | ⌃⌥G | 4-finger triple-tap |
 | Read latest notification / answer "yes" | ⌃⌥N | 4-finger tap while it asks |
@@ -135,7 +136,7 @@ Every shortcut and gesture below is rebindable in Settings.
 
 **Follow along.** Per-word timings from the engine drive a highlight drawn over the page. When the spoken line nears the bottom, the page glides up like a teleprompter — trigger line, glide distance, easing and behavior when you've scrolled away are all in Settings. The highlight rides your manual scrolling too, and clicking any word jumps the voice there. OCR readings get a highlight as well.
 
-**Notifications.** Banners are announced by app and sender, with per-app rules and quiet hours: read in full, summarize first, announce only, or stay silent. Answer "Read it?" by voice — recognition is on-device. A playing video can keep playing, duck, or pause while the notification is read.
+**Notifications.** Banners are announced by app and sender, with per-app rules and quiet hours: read in full, summarize first, announce only, or stay silent. Answer "Read it?" with a four-finger tap or ⌃⌥N; Earshot never uses the microphone. A playing video can keep playing, duck, or pause while the notification is read.
 
 **Hindi.** Paragraphs that are mostly Devanagari switch to a Hindi voice automatically (choose which in Settings → Voice), so mixed Hindi/English pages read naturally end to end.
 

@@ -78,6 +78,8 @@ final class Reader: ObservableObject {
     /// saved settings (a test that changed them and was cut short left Earshot
     /// at volume 0).
     var testMuted = false
+    /// Listening stats for the Insights page.
+    var insights: InsightsStore?
     /// When the current reading was asked for (to log how fast it started).
     private var readStartedAt: Date?
     /// When the untouched audio runs out after a speed change (for the log).
@@ -208,6 +210,7 @@ final class Reader: ObservableObject {
         }
         let started = start(parts, at: startAt, quiet: quiet, onFinish: onFinish)
         if started {
+            if !testMuted { insights?.begin(source: source, parts: parts, startAt: startAt) }
             resumeKey = resumable ? key : nil
             if startAt > 0, !quiet { flash("Carrying on where you stopped — tap again to start over") }
             self.locator = locator
@@ -249,6 +252,7 @@ final class Reader: ObservableObject {
         readingNotification = false
         technical = s.technical
         guard start(s.chunks, at: s.index, quiet: true, onFinish: nil) else { return }
+        if !testMuted { insights?.begin(source: "resumed", parts: s.chunks, startAt: s.index) }
         // Back to the page: the word highlight picks up where it left off.
         locator = s.locator
         paragraphOf = s.paragraphOf
@@ -336,6 +340,7 @@ final class Reader: ObservableObject {
     func stop(resumeMedia: Bool = true) {
         if isActive, !chunks.isEmpty {
             Log.write("read: ended at sentence \(min(index + 1, chunks.count)) of \(chunks.count)\(index >= chunks.count ? " (finished)" : " (stopped)")")
+            insights?.end(index: index, speed: speed)
         }
         rememberPlace()
         readID += 1
@@ -387,6 +392,7 @@ final class Reader: ObservableObject {
     /// Jumps to the start of the next / previous paragraph.
     func skipParagraph(_ delta: Int) {
         guard isActive, !chunks.isEmpty, paragraphOf.count == chunks.count else { skip(delta); return }
+        insights?.skipped()
         let current = paragraphOf[min(index, paragraphOf.count - 1)]
         let target = max(0, current + delta)
         if let i = paragraphOf.firstIndex(where: { $0 == target }) {
@@ -466,6 +472,7 @@ final class Reader: ObservableObject {
 
     func skip(_ delta: Int) {
         guard isActive, !chunks.isEmpty else { return }
+        insights?.skipped()
         restartAt(max(0, min(chunks.count - 1, index + delta)), on: nil)
     }
 
@@ -1043,6 +1050,7 @@ final class Reader: ObservableObject {
 
     private func setState(_ s: State) {
         guard s != state else { return }
+        insights?.speaking(s == .speaking)
         if s == .idle || state == .idle { watchForCalls(s != .idle) }
         state = s
         onStateChange?(s)
@@ -1066,7 +1074,7 @@ final class Reader: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
-    /// A notice that stays until `clearNotice` (e.g. "Read it? Say yes or no").
+    /// A notice that stays until `clearNotice` (e.g. "Read it? Press ⌃⌥N").
     func hold(_ message: String) {
         notice = message
     }

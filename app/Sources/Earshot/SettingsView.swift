@@ -1,16 +1,16 @@
 import AVFoundation
 import EarshotCore
 import ServiceManagement
-import Speech
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case howTo, general, voice, reading, highlight, gestures, shortcuts, notifications, autoRead, output, media
+    case howTo, insights, general, voice, reading, highlight, gestures, shortcuts, notifications, autoRead, output, media
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .howTo: "How to use"
+        case .insights: "Insights"
         case .general: "General"
         case .voice: "Voice & speed"
         case .reading: "Reading"
@@ -27,6 +27,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .howTo: "questionmark.circle"
+        case .insights: "chart.bar.xaxis"
         case .general: "gearshape"
         case .voice: "waveform"
         case .reading: "text.alignleft"
@@ -43,6 +44,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .howTo: "Every gesture and shortcut at a glance"
+        case .insights: "How much, when and what you listen to"
         case .general: "Permissions, start at login, engine status"
         case .voice: "Voice, speed and loudness"
         case .reading: "How much a tap reads, what to skip, pronunciations, calls"
@@ -92,6 +94,7 @@ struct SettingsView: View {
     @ViewBuilder private func page(_ tab: SettingsTab) -> some View {
         switch tab {
         case .howTo: HowToTab()
+        case .insights: InsightsTab()
         case .general: GeneralTab()
         case .voice: VoiceTab()
         case .reading: ReadingTab()
@@ -135,11 +138,8 @@ private struct HowToTab: View {
                 row(.slower, nil)
                 row(.boost, "Jumps to your boost speed and back, smoothly. Or hold fn alone to go fast and Control alone to go slow, only while held (Voice & speed).")
             }
-            Section("Dictation") {
-                row(.dictate, "Starts the Mac's own dictation: hold the keys and talk, then let go, or tap to start and stop. Earshot stops reading and gets out of the audio path first, and starts dictation again if the microphone doesn't open.")
-            }
             Section("Notifications and pages") {
-                row(.readNotification, "When it asks “Read it?”, this — or a four-finger tap, or saying “yes” — reads it.")
+                row(.readNotification, "When it asks “Read it?”, this (or a four-finger tap) reads it.")
                 row(.autoReadToggle, "Keeps reading new text on this page as it appears.")
                 row(.autoReadOnOff, "Stops auto-read everywhere at once, or turns it back on.")
                 row(.readLatestReply, "Reads the final reply of the chat in front, with the highlight. With no chat in front, the most recent finished Claude reply.")
@@ -319,7 +319,6 @@ private struct VoiceTab: View {
 private struct NotificationsTab: View {
     @EnvironmentObject var settings: Settings
     @EnvironmentObject var announcer: Announcer
-    @State private var voiceAuthorized = VoiceReply.authorized
 
     var body: some View {
         Form {
@@ -338,17 +337,6 @@ private struct NotificationsTab: View {
                 Toggle("Pause what I'm listening to for a notification, then continue", isOn: $settings.interruptReading)
 
                 Section("Answering \"Read it?\"") {
-                    HStack {
-                        Toggle("Answer by voice (yes / no)", isOn: $settings.voiceReplies)
-                        Spacer()
-                        if settings.voiceReplies && !voiceAuthorized {
-                            Button("Allow microphone…") {
-                                Task { voiceAuthorized = await VoiceReply.requestPermissions() }
-                            }
-                        }
-                    }
-                    Text("Listens for 6 seconds with on-device recognition, using the Mac's own microphone so your earbuds keep full sound quality.")
-                        .font(.caption).foregroundStyle(.secondary)
                     Toggle("A four-finger tap means yes", isOn: $settings.tapAnswersPrompt)
                     LabeledContent("Shortcut") {
                         Text(settings.shortcuts[.readNotification].map(HotKeys.describe) ?? "None").foregroundStyle(.secondary)
@@ -387,7 +375,6 @@ private struct NotificationsTab: View {
             .disabled(!settings.notificationsEnabled)
         }
         .formStyle(.grouped)
-        .onAppear { voiceAuthorized = VoiceReply.authorized }
     }
 
     enum ModeChoice: Hashable {
@@ -586,7 +573,7 @@ private struct MediaTab: View {
 
 private struct ShortcutsTab: View {
     @EnvironmentObject var settings: Settings
-    private let actions: [ReadAction] = ReadAction.allCases.filter { $0 != .none }
+    private let actions: [ReadAction] = ReadAction.choosable.filter { $0 != .none }
 
     var body: some View {
         Form {
@@ -662,7 +649,7 @@ private struct GesturesTab: View {
                     Picker(g.label, selection: Binding(
                         get: { settings.gestures[g] ?? ReadAction.none },
                         set: { (new: ReadAction) in settings.gestures[g] = new == ReadAction.none ? nil : new })) {
-                        ForEach(ReadAction.allCases) { Text($0.title).tag($0) }
+                        ForEach(ReadAction.choosable) { Text($0.title).tag($0) }
                     }
                 }
             } footer: {
@@ -794,8 +781,6 @@ private struct GeneralTab: View {
     @EnvironmentObject var kokoro: KokoroEngine
     @EnvironmentObject var settings: Settings
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
-    @State private var mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-    @State private var speech = SFSpeechRecognizer.authorizationStatus() == .authorized
 
     var body: some View {
         Form {
@@ -805,12 +790,6 @@ private struct GeneralTab: View {
                 }
                 row("Screen Recording", "Optional: reads text in images, PDFs and apps that don't expose it.", permissions.screenRecording) {
                     permissions.requestScreenRecording()
-                }
-                row("Microphone", "For answering “Read it?” by voice.", mic) {
-                    AVCaptureDevice.requestAccess(for: .audio) { ok in DispatchQueue.main.async { mic = ok } }
-                }
-                row("Speech recognition", "For answering “Read it?” by voice (on this Mac).", speech) {
-                    SFSpeechRecognizer.requestAuthorization { s in DispatchQueue.main.async { speech = s == .authorized } }
                 }
                 LabeledContent {
                     Text("macOS asks the first time other audio is turned down").foregroundStyle(.secondary)

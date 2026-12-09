@@ -5,13 +5,19 @@ public enum ReadAction: String, CaseIterable, Codable, Sendable, Identifiable {
     case smartRead, paragraph, sentence, fromHere, section, visible, selection, window
     case clipboard, readAgain
     case pauseResume, stop, nextSentence, previousSentence, nextParagraph, previousParagraph, faster, slower, boost
-    case readNotification, summarize, autoReadToggle, dictate
+    case readNotification, summarize, autoReadToggle
+    /// Removed (Mac dictation is no longer part of Earshot); kept only so
+    /// settings saved with it still load.
+    case dictate
     case autoReadOnOff
     case readLatestReply, playQueue
     case slowMode
     case none
 
     public var id: String { rawValue }
+
+    /// Actions offered in Settings (without removed ones).
+    public static var choosable: [ReadAction] { allCases.filter { $0 != .dictate } }
 
     public var title: String {
         switch self {
@@ -38,7 +44,7 @@ public enum ReadAction: String, CaseIterable, Codable, Sendable, Identifiable {
         case .readNotification: "Read the latest notification (or answer yes)"
         case .summarize: "Summarize the page (or selection), then offer to read it"
         case .autoReadToggle: "Auto-read new text on this page (on / off)"
-        case .dictate: "Mac dictation: hold to talk, or tap to start and stop"
+        case .dictate: "Nothing"
         case .autoReadOnOff: "Auto-read: switch on / off everywhere"
         case .readLatestReply: "Read the latest reply in this chat"
         case .playQueue: "Play the listening queue (again: skip to the next)"

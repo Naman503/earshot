@@ -116,7 +116,6 @@ final class Settings: ObservableObject {
     @Published var knownApps: [String] { didSet { save("knownApps", knownApps) } }
     @Published var readShortInFull: Bool { didSet { save("readShortInFull", readShortInFull) } }
     @Published var summarizeLong: Bool { didSet { save("summarizeLong", summarizeLong) } }
-    @Published var voiceReplies: Bool { didSet { save("voiceReplies", voiceReplies) } }
     @Published var tapAnswersPrompt: Bool { didSet { save("tapAnswersPrompt", tapAnswersPrompt) } }
     @Published var interruptReading: Bool { didSet { save("interruptReading", interruptReading) } }
     @Published var quietHours: Bool { didSet { save("quietHours", quietHours) } }
@@ -153,7 +152,6 @@ final class Settings: ObservableObject {
             .readNotification: KeyCombo(keyCode: UInt32(kVK_ANSI_N), modifiers: ctrlOpt),
             .summarize: KeyCombo(keyCode: UInt32(kVK_ANSI_G), modifiers: ctrlOpt),
             .autoReadToggle: KeyCombo(keyCode: UInt32(kVK_ANSI_L), modifiers: ctrlOpt),
-            .dictate: KeyCombo(keyCode: UInt32(kVK_ANSI_D), modifiers: ctrlOpt),
             .boost: KeyCombo(keyCode: UInt32(kVK_ANSI_F), modifiers: ctrlOpt),
             .readLatestReply: KeyCombo(keyCode: UInt32(kVK_ANSI_E), modifiers: ctrlOpt),
             .playQueue: KeyCombo(keyCode: UInt32(kVK_ANSI_Q), modifiers: ctrlOpt),
@@ -231,7 +229,6 @@ final class Settings: ObservableObject {
         knownApps = d.stringArray(forKey: "knownApps") ?? []
         readShortInFull = d.object(forKey: "readShortInFull") as? Bool ?? true
         summarizeLong = d.object(forKey: "summarizeLong") as? Bool ?? true
-        voiceReplies = d.object(forKey: "voiceReplies") as? Bool ?? true
         tapAnswersPrompt = d.object(forKey: "tapAnswersPrompt") as? Bool ?? true
         interruptReading = d.object(forKey: "interruptReading") as? Bool ?? true
         quietHours = d.object(forKey: "quietHours") as? Bool ?? false
@@ -244,11 +241,13 @@ final class Settings: ObservableObject {
         for (action, combo) in Self.defaultShortcuts where loaded[action] == nil && !loaded.values.contains(combo) {
             loaded[action] = combo
         }
+        loaded[.dictate] = nil  // removed action
         shortcuts = loaded
         let entries: [GestureEntry]? = Self.loadJSON("gestures", from: d)
         var g = entries.map { Dictionary($0.map { ($0.gesture, $0.action) }, uniquingKeysWith: { a, _ in a }) } ?? Self.defaultGestures
         // Gestures added in later versions get their defaults when still free.
         for (tap, action) in Self.defaultGestures where g[tap] == nil && !g.values.contains(action) { g[tap] = action }
+        g = g.filter { $0.value != .dictate }
         gestures = g
     }
 

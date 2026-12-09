@@ -12,7 +12,7 @@ final class HotKeys {
     private static var actions: [UInt32: ReadAction] = [:]
     private static let escapeID: UInt32 = 999
     static var onAction: ((ReadAction) -> Void)?
-    /// Key released (for hold-to-talk dictation).
+    /// Key released (for hold-to-boost).
     static var onRelease: ((ReadAction) -> Void)?
 
     func register(_ shortcuts: [ReadAction: KeyCombo]) {

@@ -524,3 +524,49 @@ final class SessionTranscriptTests: XCTestCase {
         XCTAssertEqual(SessionTranscript.shortName("💬"), "A session")
     }
 }
+
+final class InsightsTests: XCTestCase {
+    private var cal: Calendar = { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "Asia/Kolkata")!; return c }()
+    private func at(_ day: Int, _ hour: Int) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour, minute: 10))! }
+    private func rec(_ day: Int, _ hour: Int, secs: Double, words: Int, done: Bool = true, kind: ListenKind = .page, app: String = "Claude") -> ListenRecord {
+        ListenRecord(start: at(day, hour), seconds: secs, words: words, totalWords: words, finished: done, kind: kind, app: app, speed: 2.4, skips: 0)
+    }
+
+    func testKinds() {
+        XCTAssertEqual(ListenKind.of(source: "web text markers"), .page)
+        XCTAssertEqual(ListenKind.of(source: "notification"), .notification)
+        XCTAssertEqual(ListenKind.of(source: "queue"), .claudeReply)
+        XCTAssertEqual(ListenKind.of(source: "auto-read page"), .autoRead)
+        XCTAssertEqual(ListenKind.of(source: "summary"), .summary)
+        XCTAssertNil(ListenKind.of(source: "cue"))
+        XCTAssertNil(ListenKind.of(source: "muted test"))
+    }
+
+    func testTotalsAndSavedTime() {
+        let t = Insights.totals([rec(9, 10, secs: 60, words: 476), rec(9, 11, secs: 30, words: 0, done: false)])
+        XCTAssertEqual(t.readings, 2)
+        XCTAssertEqual(t.finished, 1)
+        XCTAssertEqual(t.readingSeconds, 120, accuracy: 0.01)  // 476 words at 238 wpm
+        XCTAssertEqual(t.savedSeconds, 30, accuracy: 0.01)
+        XCTAssertEqual(t.listeningWPM!, 317.3, accuracy: 0.1)
+    }
+
+    func testDaysHoursAppsStreaks() {
+        let i = Insights([rec(5, 9, secs: 10, words: 50), rec(7, 9, secs: 20, words: 80, app: "Brave Browser"),
+                          rec(8, 22, secs: 30, words: 90), rec(9, 9, secs: 40, words: 100)], calendar: cal)
+        let days = i.days(5, now: at(9, 20))
+        XCTAssertEqual(days.count, 5)
+        XCTAssertEqual(days.map(\.totals.readings), [1, 0, 1, 1, 1])
+        XCTAssertEqual(i.hours(i.records)[9].totals.readings, 3)
+        XCTAssertEqual(i.apps(i.records).first?.name, "Claude")
+        XCTAssertEqual(i.streaks(now: at(9, 20)).current, 3)
+        XCTAssertEqual(i.streaks(now: at(10, 8)).current, 3)  // nothing yet today: still counts to yesterday
+        XCTAssertEqual(i.streaks(now: at(9, 20)).longest, 3)
+    }
+
+    func testDuration() {
+        XCTAssertEqual(Insights.duration(42), "42 s")
+        XCTAssertEqual(Insights.duration(720), "12 min")
+        XCTAssertEqual(Insights.duration(3900), "1 h 05 min")
+    }
+}

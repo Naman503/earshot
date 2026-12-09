@@ -23,9 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var autoReadNudge: AutoReadNudge?
     private(set) var sessionWatcher: SessionWatcher!
     private(set) var listeningQueue: ListeningQueue!
+    private(set) var insights: InsightsStore!
     private var lastCue: [String: Date] = [:]
     private var testWatcher: PageWatcher?
-    private var macDictation: MacDictation!
     private var holdKeys: HoldKeys!
     private var hud: HUD!
     private var statusItem: NSStatusItem!
@@ -41,6 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ note: Notification) {
         Self.shared = self
         reader = Reader(settings: settings, audio: audio, kokoro: kokoro)
+        insights = InsightsStore(saving: !Self.isSecondCopy)
+        reader.insights = insights
         hud = HUD(reader: reader, settings: settings)
         announcer = Announcer(settings: settings, reader: reader)
         notifications.onBanner = { [weak self] in self?.announcer.handle($0) }
@@ -49,14 +51,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sessionWatcher = SessionWatcher()
         sessionWatcher.onFinished = { [weak self] in self?.sessionFinished($0) }
         sessionWatcher.onResumed = { [weak self] in self?.listeningQueue.remove(session: $0) }
-        macDictation = MacDictation(reader: reader)
         holdKeys = HoldKeys(settings: settings, reader: reader)
         if !Self.isSecondCopy {
-            macDictation.watchKeys()
             holdKeys.start()
         }
         HotKeys.onRelease = { [weak self] action in
-            if action == .dictate { self?.macDictation.released() }
             if action == .boost { self?.boostReleased() }
         }
         Log.write("launch \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "") accessibility=\(AXIsProcessTrusted()) keys=\(CGPreflightListenEventAccess())")
@@ -260,7 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .pauseResume: reader.togglePause()
         case .stop:
             if !announcer.dismissPending() { reader.stop() }
-        case .dictate: macDictation.pressed()
+        case .dictate: break  // removed
         case .boost:
             boostPressedAt = Date()
             reader.setBoost(!reader.boosted)
@@ -387,6 +386,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         card.setFrameSize(card.fittingSize)
         header.view = card
         menu.addItem(header)
+        if let today = insights.todayLine {
+            let line = NSMenuItem(title: today, action: #selector(openInsights), keyEquivalent: "")
+            line.target = self
+            menu.addItem(line)
+        }
         menu.addItem(.separator())
         add(menu, "Read under the pointer", .smartRead)
         add(menu, "Read the clipboard", .clipboard)
@@ -428,7 +432,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for action: ReadAction in [.section, .fromHere, .visible, .window] {
             add(moreMenu, action.title, action)
         }
-        add(moreMenu, "Start Mac dictation", .dictate)
         more.submenu = moreMenu
         menu.addItem(more)
         if !reader.history.isEmpty {
@@ -457,6 +460,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(recent)
         }
         menu.addItem(.separator())
+        let ins = NSMenuItem(title: "Insights…", action: #selector(openInsights), keyEquivalent: "")
+        ins.target = self
+        menu.addItem(ins)
         let s = NSMenuItem(title: "Settings…", action: #selector(openSettingsMenu), keyEquivalent: ",")
         s.target = self
         menu.addItem(s)
@@ -543,6 +549,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openSettingsMenu() { openSettings(tab: .howTo) }
+    @objc private func openInsights() { openSettings(tab: .insights) }
     @objc func openSettingsFromMenu(_ sender: Any?) { openSettings(tab: .howTo) }
 
     func openSettings(tab: SettingsTab) {
@@ -555,7 +562,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             w.isReleasedWhenClosed = false
             w.contentView = NSHostingView(rootView: SettingsView()
                 .environmentObject(settings).environmentObject(kokoro).environmentObject(audio).environmentObject(reader)
-                .environmentObject(announcer).environmentObject(pageWatcher))
+                .environmentObject(announcer).environmentObject(pageWatcher)
+                .environmentObject(insights).environmentObject(listeningQueue))
             w.setContentSize(NSSize(width: 920, height: 680))
             w.center()
             settingsWindow = w
@@ -788,56 +796,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + Double(words.count) * 0.25 + 0.5) { self.hud.showWord(nil, next: "", locator: nil) }
                 }
-            case "--macdictation-test":
-                // Starts Mac dictation in Earshot's own test window for 3 s and logs how fast it listened.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                    let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 500, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
-                    window.title = "Earshot dictation check"
-                    let field = NSTextField(frame: NSRect(x: 10, y: 20, width: 480, height: 40))
-                    window.contentView?.addSubview(field)
-                    NSApp.activate(ignoringOtherApps: true)
-                    window.makeKeyAndOrderFront(nil)
-                    window.makeFirstResponder(field)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        Log.write("macdictation-test: input before: \(MacDictation.listeningApps())")
-                        self.macDictation.pressed()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                            self.macDictation.pressed()
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { window.close() }
-                        }
-                    }
-                }
-            case "--mickey-test":
-                // Presses the 🎤 key twice in Earshot's own window; dictation must end up off.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                    let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 500, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
-                    window.title = "Earshot dictation check"
-                    let field = NSTextField(frame: NSRect(x: 10, y: 20, width: 480, height: 40))
-                    window.contentView?.addSubview(field)
-                    NSApp.activate(ignoringOtherApps: true)
-                    window.makeKeyAndOrderFront(nil)
-                    window.makeFirstResponder(field)
-                    func mic() {
-                        for down in [true, false] { CGEvent(keyboardEventSource: nil, virtualKey: 176, keyDown: down)?.post(tap: .cghidEventTap) }
-                    }
-                    // Never press anything unless our own window is really in front.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier else {
-                            Log.write("mickey-test: Earshot isn't in front — not pressing anything")
-                            window.close()
-                            return
-                        }
-                        Log.write("mickey-test: press 1"); mic()
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-                        guard window.isVisible, NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier else { return }
-                        Log.write("mickey-test: press 2"); mic()
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-                        Log.write("mickey-test: after 4 s — dictation on: \(MacDictation.menuItem(starting: false) != nil), mic open: \(MacDictation.dictationHearing())")
-                        window.close()
-                    }
-                }
             case "--locate-own":
                 // Repeated words + reading that starts above the tapped paragraph, in Earshot's own window.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -1060,6 +1018,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 } }
             case "--settings":
                 openSettings(tab: SettingsTab(rawValue: value) ?? .howTo)
+            case "--insights-test":
+                // Records two pretend readings into the given file, then loads it back.
+                let url = URL(fileURLWithPath: value)
+                let store = InsightsStore(saving: true, file: url)
+                let words = ["One two three four five.", "Six seven eight nine ten.", "Eleven twelve."]
+                store.begin(source: "web text markers", parts: words, startAt: 0)
+                store.speaking(true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    store.end(index: 3, speed: 2.4)
+                    store.begin(source: "notification", parts: words, startAt: 1)
+                    store.speaking(true)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                        store.skipped()
+                        store.end(index: 2, speed: 2.4)
+                        store.begin(source: "cue", parts: ["Done."], startAt: 0)
+                        store.end(index: 1, speed: 2.4)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            let again = InsightsStore(saving: true, file: url)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                                Log.write("insights-test: kept \(store.records.count), loaded back \(again.records.count): " + again.records.map {
+                                    "\($0.kind.rawValue)/\($0.app) \($0.words)/\($0.totalWords) words \(String(format: "%.1f", $0.seconds)) s finished=\($0.finished) skips=\($0.skips)"
+                                }.joined(separator: "; "))
+                            }
+                        }
+                    }
+                }
+            case "--render-insights":
+                // Offscreen render of the Insights page with made-up data (no window opens).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    self.insights.debugFill()
+                    let cal = Calendar.current
+                    for (name, day, hour) in [("insights", nil as Date?, nil as Int?),
+                                              ("insights-hover", cal.date(byAdding: .day, value: -2, to: cal.startOfDay(for: Date())), 22 as Int?)] {
+                        let view = InsightsTab(scrolling: false, hoverDay: day, hoverHour: hour)
+                            .environmentObject(self.insights).environmentObject(self.listeningQueue).environmentObject(self.settings)
+                            .frame(width: 760).background(Color(nsColor: .windowBackgroundColor))
+                        let r = ImageRenderer(content: view)
+                        r.scale = 2
+                        if let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(value)/\(name).png"))
+                        }
+                    }
+                    Log.write("render-insights: done")
+                }
             case "--render-settings":
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.renderSettings(to: value) }
             case "--say":

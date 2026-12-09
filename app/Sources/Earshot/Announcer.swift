@@ -13,7 +13,6 @@ final class Announcer: ObservableObject {
 
     private let settings: Settings
     private let reader: Reader
-    private let voice = VoiceReply()
     private var queue: [BannerNote] = []
     private var busy = false
     private var snapshot: Reader.Snapshot?
@@ -109,11 +108,10 @@ final class Announcer: ObservableObject {
         }
     }
 
-    /// Waits for yes / no — by voice, a four-finger tap or the shortcut — after
-    /// a spoken question. No answer counts as no.
+    /// Waits for yes — a four-finger tap or the shortcut — after a spoken
+    /// question. No answer counts as no.
     func askYesNo(_ question: String, then: @escaping (Bool) -> Void) {
-        let listening = settings.voiceReplies && VoiceReply.authorized
-        reader.hold(listening ? "\(question) Say yes or no" : "\(question) Press \(shortcutHint) or tap with 4 fingers")
+        reader.hold("\(question) Press \(shortcutHint) or tap with 4 fingers")
         isAsking = true
         var settled = false
         let settle: (Bool) -> Void = { [weak self] yes in
@@ -125,14 +123,7 @@ final class Announcer: ObservableObject {
             then(yes)
         }
         answer = settle
-        if listening {
-            Task {
-                let heard = await voice.listen(timeout: 6)
-                settle(heard ?? false)
-            }
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { settle(false) }
-        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { settle(false) }
     }
 
     private func readBody(_ note: BannerNote, intro: String?) async {
