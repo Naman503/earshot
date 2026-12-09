@@ -174,7 +174,15 @@ final class TextGrabber {
             let text = collectText(win, limit: maxChars)
             return text.isEmpty ? nil : Grab(text: text, frame: frame(win), source: "window tree")
         }
-        return elementGrab(unit, el: el)
+        let g = elementGrab(unit, el: el)
+        // In a web page, an element whose text sits far from the pointer is the
+        // wrong one (Claude gave a message 300 px above the tap): read the
+        // screen instead.
+        if inPage, [.sentence, .paragraph].contains(unit), let f = g?.frame, !f.insetBy(dx: -80, dy: -80).contains(point) {
+            Log.write("grab: element text was at \(f), not under the pointer \(point) — reading the screen instead")
+            return nil
+        }
+        return g
     }
 
     /// Chromium and Electron only expose web content after an assistive app asks.
@@ -1431,7 +1439,11 @@ final class TextGrabber {
     private func deepest(at p: CGPoint, from hit: AXUIElement) -> AXUIElement {
         let r = role(hit) ?? ""
         let big = frame(hit).map { $0.width > 260 && $0.height > 80 } ?? false
-        guard r == "AXWebArea" || (r == "AXGroup" && big) || r == "AXScrollArea" else { return hit }
+        // Lists, list items and small groups too: a tap between their lines
+        // used to read their parent, often a message far above.
+        let inWeb = r != "AXWebArea" && ancestor(of: hit, role: "AXWebArea") != nil
+        let container = ["AXGroup", "AXList", "AXListItem", "AXTable", "AXRow", "AXCell"].contains(r)
+        guard r == "AXWebArea" || (r == "AXGroup" && big) || r == "AXScrollArea" || (inWeb && container) else { return hit }
         // Search the box for the line of text under the point. Only branches
         // whose box contains the point are opened, and empty overlays (Claude
         // lays a transparent one over its doc panel) are skipped.
@@ -1459,22 +1471,36 @@ final class TextGrabber {
         if best == nil, r != "AXScrollArea" {
             let deadline = Date().addingTimeInterval(0.25)
             visited = 0
+            // A tap in the gap between paragraphs or just left of the text hits
+            // no text at all: then take the nearest line within 30 px.
+            var near: (AXUIElement, CGFloat)?
             func walkAll(_ e: AXUIElement) {
                 guard visited < 6000, Date() < deadline else { return }
                 visited += 1
                 for c in children(e) {
                     if string(c, kAXSubroleAttribute) == "AXEmptyGroup" { continue }
                     if role(c) == "AXStaticText" {
-                        guard let f = frame(c), f.contains(p) else { continue }
-                        let area = f.width * f.height
-                        if best == nil || area < best!.1 { best = (c, area) }
+                        guard let f = frame(c), f.height < 400 else { continue }
+                        if f.contains(p) {
+                            let area = f.width * f.height
+                            if best == nil || area < best!.1 { best = (c, area) }
+                        } else {
+                            let dx = max(f.minX - p.x, 0, p.x - f.maxX), dy = max(f.minY - p.y, 0, p.y - f.maxY)
+                            let d = dy * 3 + dx  // the same line matters most
+                            if dy <= 30, dx <= 60, near == nil || d < near!.1 { near = (c, d) }
+                        }
                     } else {
                         walkAll(c)
                     }
                 }
             }
             walkAll(hit)
-            if best != nil { Log.write("grab: found the text under the pointer below a block with a wrong box (\(visited) looked at)") }
+            if best == nil, let near {
+                best = (near.0, 0)
+                Log.write("grab: no text right under the pointer — using the nearest line (\(Int(near.1)) px off)")
+            } else if best != nil {
+                Log.write("grab: found the text under the pointer below a block with a wrong box (\(visited) looked at)")
+            }
         }
         // An empty layer over the whole page (ChatGPT lays one across its
         // window) catches the hit but holds no text: search the page instead.
