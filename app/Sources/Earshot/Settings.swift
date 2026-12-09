@@ -64,6 +64,10 @@ final class Settings: ObservableObject {
     /// When a Claude session finishes: "off", "flash" (a line on screen) or
     /// "speak" (also its name, in two or three words).
     @Published var sessionDoneCue: String { didSet { save("sessionDoneCue", sessionDoneCue) } }
+    /// Where the "reply ready" card shows (ReadyCardPlace raw value), and the
+    /// spot it was dragged to.
+    @Published var readyCardPlace: String { didSet { save("readyCardPlace", readyCardPlace) } }
+    @Published var readyCardOrigin: String { didSet { save("readyCardOrigin", readyCardOrigin) } }
     /// Finished replies are kept in the listening queue.
     @Published var queueReplies: Bool { didSet { save("queueReplies", queueReplies) } }
     /// Stop the voice engine (freeing ~0.8 GB) after this many idle minutes.
@@ -200,6 +204,8 @@ final class Settings: ObservableObject {
         shortenPaths = d.object(forKey: "shortenPaths") as? Bool ?? true
         resumeReading = d.object(forKey: "resumeReading") as? Bool ?? true
         sessionDoneCue = d.string(forKey: "sessionDoneCue") ?? "speak"
+        readyCardPlace = d.string(forKey: "readyCardPlace") ?? "bottomRight"
+        readyCardOrigin = d.string(forKey: "readyCardOrigin") ?? ""
         queueReplies = d.object(forKey: "queueReplies") as? Bool ?? true
         sleepVoiceWhenIdle = d.object(forKey: "sleepVoiceWhenIdle") as? Bool ?? false
         sleepVoiceAfterMinutes = d.object(forKey: "sleepVoiceAfterMinutes") as? Int ?? 10

@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let notifications = NotificationWatcher()
     private(set) var pageWatcher: PageWatcher!
     private var autoReadNudge: AutoReadNudge?
+    private var readyCard: ReadyCard!
     private(set) var sessionWatcher: SessionWatcher!
     private(set) var listeningQueue: ListeningQueue!
     private(set) var insights: InsightsStore!
@@ -97,6 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
         autoReadNudge = AutoReadNudge(watcher: pageWatcher) { [weak self] in self?.statusItem.button?.window?.frame }
+        readyCard = ReadyCard(settings: settings, anchor: { [weak self] in self?.statusItem.button?.window?.frame },
+                              play: { [weak self] in self?.listeningQueue.playOrSkip() })
 
         kokoro.start()
         HotKeys.onAction = { [weak self] action in
@@ -494,8 +497,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let spokeRecently = lastCue[f.session].map { Date().timeIntervalSince($0) < 300 } ?? false
         lastCue[f.session] = Date()
         let name = SessionTranscript.shortName(f.title)
-        let hint = settings.queueReplies ? settings.shortcuts[.playQueue].map { " — \(HotKeys.describe($0)) to listen" } ?? "" : ""
-        reader.flash("✓ \(name): finished\(hint)")
+        let key = settings.queueReplies ? settings.shortcuts[.playQueue].map { "\(HotKeys.describe($0)) to listen" } : nil
+        let waiting = settings.queueReplies ? listeningQueue.waiting.count : 0
+        Log.write("notice: \(name) is ready")
+        readyCard.show(title: "\(name) is ready",
+                       detail: [key, waiting > 1 ? "\(waiting) waiting" : nil].compactMap { $0 }.joined(separator: " · ").ifEmpty("Reply finished"))
         let claudeInFront = NSWorkspace.shared.frontmostApplication?.localizedName == "Claude"
         // The name is said at most once in five minutes per session.
         guard settings.sessionDoneCue == "speak", !spokeRecently, !reader.isActive, !claudeInFront, reader.canPlayNow else { return }
@@ -504,6 +510,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The final reply of the chat in front, with the highlight; with no chat
     /// in front, the most recent finished Claude reply.
+    func previewReadyCard() { readyCard.preview() }
+
     private func readLatestReply() {
         func fallback() {
             guard let f = sessionWatcher.latest else { reader.flash("No reply found here"); return }
@@ -709,6 +717,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 sessionWatcher = watcher
                 watcher.start()
+            case "--ready-test":
+                // Shows the ready card at the given place for a screenshot; the saved choice is untouched.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    self.readyCard.show(title: "Mac storage cleanup is ready", detail: "⌃⌥Q to listen · 2 waiting",
+                                        at: ReadyCardPlace(rawValue: value) ?? .bottomRight)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                    let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Earshot/ready.png")
+                    Log.write("ready-test: " + self.readyCard.snapshot(to: url))
+                }
             case "--nudge-test":
                 // Shows the auto-read card for a few seconds (for a screenshot).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.pageWatcher.debugShowNudge() }

@@ -397,10 +397,19 @@ private struct AutoReadTab: View {
             Section("When a Claude session finishes") {
                 Picker("Let me know", selection: $settings.sessionDoneCue) {
                     Text("Say its name (“Mac storage cleanup, done”)").tag("speak")
-                    Text("Only a line on screen").tag("flash")
+                    Text("Only a card on screen").tag("flash")
                     Text("Nothing").tag("off")
                 }
                 Text("Works for every Claude session on this Mac, also ones you aren't looking at. The name is only spoken when nothing else is being read and Claude isn't the app in front.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Picker("Card", selection: $settings.readyCardPlace) {
+                        ForEach(ReadyCardPlace.allCases.filter { $0 != .custom || settings.readyCardPlace == "custom" }) { Text($0.title).tag($0.rawValue) }
+                    }
+                    Button("Show me") { (NSApp.delegate as? AppDelegate)?.previewReadyCard() }
+                        .disabled(settings.readyCardPlace == ReadyCardPlace.hidden.rawValue)
+                }
+                Text("A small card with a play button. It fades after 6 seconds, and stays while the pointer is on it. Drag it anywhere and it shows up there from then on.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Keep finished replies in a listening queue", isOn: $settings.queueReplies)
                 Text("Nothing is read by itself. Press \(settings.shortcuts[.playQueue].map(HotKeys.describe) ?? "the queue shortcut") to hear them in order; press it again to skip one. The menu bar icon shows how many are waiting.")
