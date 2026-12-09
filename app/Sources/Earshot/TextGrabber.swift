@@ -69,7 +69,7 @@ final class TextGrabber {
 
     func grab(_ unit: GrabUnit, at point: CGPoint) async -> Grab? {
         if unit == .selection { return selection() }
-        if let g = axGrab(unit, at: point), !g.text.isEmpty { return g }
+        if !Self.debugForceOCR, let g = axGrab(unit, at: point), !g.text.isEmpty { return g }
         Log.write("grab: no accessible text at \(point), trying OCR")
         return await ocrGrab(unit, at: point)
     }
@@ -217,6 +217,8 @@ final class TextGrabber {
     private var lineGlyph: [pid_t: CGFloat] = [:]
 
     nonisolated(unsafe) static var debugMarkers = true
+    /// Test only: read the screen even where page text is available.
+    nonisolated(unsafe) static var debugForceOCR = false
     func webGrab(_ unit: GrabUnit, web: AXUIElement, el: AXUIElement, at point: CGPoint) -> Grab? {
         // WebKit answers AXTextMarkerForPosition; Chromium doesn't, so walk the
         // element's lines and words to find the spot under the pointer.
@@ -225,7 +227,9 @@ final class TextGrabber {
         // screen (slower, a weaker highlight, side panels mixed in).
         var how = "position"
         var found: CFTypeRef? = paramValue(web, "AXTextMarkerForPosition", axPoint(point))
-        if found == nil {
+        // Walk to the word only when the pointer is on this text; when it was
+        // the nearest line to a tap beside it, start at its beginning.
+        if found == nil, frame(el).map({ $0.insetBy(dx: -2, dy: -2).contains(point) }) ?? true {
             how = "walking"
             found = markerByWalking(web: web, el: el, to: point)
         }
@@ -235,7 +239,10 @@ final class TextGrabber {
             found = AXTextMarkerRangeCopyStartMarker(r as! AXTextMarkerRange)
         }
         guard let marker = found else {
-            if Self.debugMarkers { Log.write("grab: no marker (\(role(el) ?? "?"))") }
+            if Self.debugMarkers {
+                let kids = children(el).prefix(6).map { "\(role($0) ?? "?")\(frame($0).map { " \(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "")" }
+                Log.write("grab: no marker (\(role(el) ?? "?") \(frame(el).map { "\($0)" } ?? "") at \(point), \(children(el).count) kids: \(kids.joined(separator: "; ")))")
+            }
             return nil
         }
         if Self.debugMarkers {
@@ -1336,8 +1343,10 @@ final class TextGrabber {
         let lines = await recognize(image, in: windowFrame)
         let all = OCRLayout.blocks(lines)
         guard !all.isEmpty else { return nil }
-        func locator(_ chosen: ArraySlice<OCRLayout.Block>) -> OCRLocator {
-            OCRLocator(lines: chosen.flatMap(\.lines), pid: pid)
+        func locator(_ chosen: ArraySlice<OCRLayout.Block>, tapped: Int? = nil) -> OCRLocator {
+            // Lines before the tapped block, so the first word is looked for there.
+            let hintLine = tapped.map { t in chosen.prefix(while: { $0.rect != all[t].rect }).reduce(0) { $0 + $1.lines.count } } ?? 0
+            return OCRLocator(lines: chosen.flatMap(\.lines), pid: pid, hintLine: hintLine)
         }
         if unit == .window || unit == .visible {
             let blocks = all
@@ -1368,7 +1377,7 @@ final class TextGrabber {
             return Grab(text: blocks[i].text, frame: blocks[i].rect, source: "OCR",
                         before: blocks[..<i].map(\.text).joined(separator: "\n"),
                         after: blocks[(i + 1)...].map(\.text).joined(separator: "\n"),
-                        locator: locator(blocks[...]))
+                        locator: locator(blocks[...], tapped: tappedIndex))
         }
     }
 
@@ -1378,8 +1387,10 @@ final class TextGrabber {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             let me = ProcessInfo.processInfo.processIdentifier
             // SCShareableContent lists windows front to back.
-            guard let window = content.windows.first(where: {
-                $0.windowLayer == 0 && $0.frame.contains(point) && $0.owningApplication?.processID != me
+            let only = Self.testHitPID
+            guard let window = content.windows.first(where: { w in
+                let owner = w.owningApplication?.processID
+                return w.windowLayer == 0 && w.frame.contains(point) && (only.map { owner == $0 } ?? (owner != me))
             }) else { return nil }
             let filter = SCContentFilter(desktopIndependentWindow: window)
             let config = SCStreamConfiguration()
@@ -1469,16 +1480,21 @@ final class TextGrabber {
         // children were never opened and the whole chat was "the paragraph".
         // Look again opening every branch, trusting only the text's own box.
         if best == nil, r != "AXScrollArea" {
-            let deadline = Date().addingTimeInterval(0.25)
+            let deadline = Date().addingTimeInterval(0.35)
             visited = 0
             // A tap in the gap between paragraphs or just left of the text hits
             // no text at all: then take the nearest line within 30 px.
             var near: (AXUIElement, CGFloat)?
+            // First skipping blocks whose box is plainly elsewhere (fast); then,
+            // if that found nothing, every block (a box can also be stale).
+            var prune = true
             func walkAll(_ e: AXUIElement) {
                 guard visited < 6000, Date() < deadline else { return }
                 visited += 1
                 for c in children(e) {
                     if string(c, kAXSubroleAttribute) == "AXEmptyGroup" { continue }
+                    if prune, role(c) != "AXStaticText", let f = frame(c), f.height >= 8,
+                       p.y < f.minY - 40 || p.y > f.maxY + 40 { continue }
                     if role(c) == "AXStaticText" {
                         guard let f = frame(c), f.height < 400 else { continue }
                         if f.contains(p) {
@@ -1487,7 +1503,7 @@ final class TextGrabber {
                         } else {
                             let dx = max(f.minX - p.x, 0, p.x - f.maxX), dy = max(f.minY - p.y, 0, p.y - f.maxY)
                             let d = dy * 3 + dx  // the same line matters most
-                            if dy <= 30, dx <= 60, near == nil || d < near!.1 { near = (c, d) }
+                            if dy <= 30, dx <= 100, near == nil || d < near!.1 { near = (c, d) }
                         }
                     } else {
                         walkAll(c)
@@ -1495,6 +1511,10 @@ final class TextGrabber {
                 }
             }
             walkAll(hit)
+            if best == nil, near == nil {
+                prune = false
+                walkAll(hit)
+            }
             if best == nil, let near {
                 best = (near.0, 0)
                 Log.write("grab: no text right under the pointer — using the nearest line (\(Int(near.1)) px off)")
@@ -2221,6 +2241,19 @@ extension TextGrabber {
         return (app.processIdentifier, f)
     }
 
+    /// Debug: the screen box of the first page text containing `needle`.
+    func findText(_ needle: String, pid: pid_t) -> CGRect? {
+        var queue: [AXUIElement] = (attr(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        var seen = 0
+        while !queue.isEmpty, seen < 30000 {
+            let e = queue.removeFirst()
+            seen += 1
+            if role(e) == "AXStaticText", let v = string(e, kAXValueAttribute), v.contains(needle) { return frame(e) }
+            queue.append(contentsOf: children(e))
+        }
+        return nil
+    }
+
     /// Debug: the raw hit, its children, and every page text whose box holds the point.
     func hitReport(at p: CGPoint) -> String {
         var el: AXUIElement?
@@ -2278,8 +2311,13 @@ final class OCRLocator: WordLocator, @unchecked Sendable {
     private var lastBox: CGRect?
     let pid: pid_t
 
-    init(lines: [OCRLayout.Line], pid: pid_t) {
+    /// Word index where the tapped paragraph starts: the first word is looked
+    /// for there before anywhere else.
+    private let hint: Int
+
+    init(lines: [OCRLayout.Line], pid: pid_t, hintLine: Int = 0) {
         self.pid = pid
+        let before = lines.prefix(max(0, hintLine)).reduce(0) { $0 + $1.text.split(separator: " ").count }
         var out: [Word] = []
         for (li, line) in lines.enumerated() {
             let parts = line.text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
@@ -2296,13 +2334,35 @@ final class OCRLocator: WordLocator, @unchecked Sendable {
             }
         }
         words = out
+        hint = min(before, max(out.count - 1, 0))
     }
 
     func locate(_ phrase: String, next: String) -> CGRect? {
         let wanted = phrase.split(separator: " ").map { normalizedWord(String($0)) }.filter { !$0.isEmpty }
         guard let first = wanted.first else { return nil }
-        // Until the first match, the reading may have started anywhere on the page.
-        let window = found ? min(cursor + 30, words.count) : words.count
+        if !found {
+            // The first word: a short word like "The" is on the screen many
+            // times, and taking the topmost put the highlight far above the
+            // text. Take the place where the most of the following words agree,
+            // nearest to the tapped paragraph.
+            let ahead = (wanted + next.split(separator: " ").map { normalizedWord(String($0)) }.filter { !$0.isEmpty }).prefix(8)
+            var best: (i: Int, score: Int, distance: Int)?
+            for i in words.indices where words[i].norm == first {
+                var score = 1
+                for (k, w) in ahead.enumerated().dropFirst() {
+                    guard i + k < words.count, words[i + k].norm == w else { break }
+                    score += 1
+                }
+                let distance = abs(i - hint)
+                if best == nil || score > best!.score || (score == best!.score && distance < best!.distance) {
+                    best = (i, score, distance)
+                }
+            }
+            // One lone matching word far from the tap is a guess, not a match.
+            guard let b = best, b.score >= min(3, ahead.count) || b.distance < 40 else { return nil }
+            cursor = b.i
+        }
+        let window = found ? min(cursor + 30, words.count) : min(cursor + 1, words.count)
         for i in cursor..<window where words[i].norm == first {
             var box = words[i].rect
             var j = i

@@ -1,3 +1,4 @@
+import WebKit
 import AppKit
 import AVFoundation
 import Combine
@@ -494,6 +495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A Claude session finished a turn: queue its reply and give the cue.
     /// Nothing more is read unless you ask.
     private func sessionFinished(_ f: SessionWatcher.Finished) {
+        guard !Self.isSecondCopy else { return }  // test copies stay silent and out of sight
         Log.write("sessions: “\(f.title.prefix(50))” finished (\(f.text.count) chars)")
         if settings.queueReplies { listeningQueue.add(f) }
         guard settings.sessionDoneCue != "off" else { return }
@@ -1121,6 +1123,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     Log.write("media-test: open streams \(open.map(\.id)), peak \(peak.map { String(format: "%.4f", $0) } ?? "couldn't listen")")
                     Log.write("media-test: would pause \(MediaControl.audibleApps())")
                 }
+            case "--probe-suite":
+                // "App": taps known spots on Tests/pages/simple.html (open in that app)
+                // and checks where each word's highlight lands. Plays nothing.
+                let grabber = self.grabber
+                var app = value.isEmpty ? "Claude" : value
+                if app.hasSuffix("+ocr") { app = String(app.dropLast(4)); TextGrabber.debugForceOCR = true }
+                var ownWindow: NSWindow?
+                if app == "own" {
+                    // Earshot's own window with the test page in WebKit (Safari's engine),
+                    // shown without taking focus, closed when done.
+                    let w = NSWindow(contentRect: NSRect(x: 40, y: 80, width: 760, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+                    w.title = "Earshot highlight test"
+                    let web = WKWebView(frame: w.contentView!.bounds)
+                    web.autoresizingMask = [.width, .height]
+                    w.contentView?.addSubview(web)
+                    let page = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                        .appendingPathComponent("../../Tests/pages/simple.html").standardized
+                    web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
+                    w.orderFrontRegardless()
+                    ownWindow = w
+                }
+                let ownPID = ProcessInfo.processInfo.processIdentifier
+                Task.detached {
+                    if app == "own" { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+                    defer { if app == "own" { DispatchQueue.main.async { ownWindow?.close() } } }
+                    guard let pid = app == "own" ? ownPID : NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == app })?.processIdentifier else {
+                        Log.write("probe-suite: \(app) isn't running"); return
+                    }
+                    grabber.enableWebAccessibility(pid: pid)
+                    TextGrabber.testHitPID = pid
+                    // (needle, where to tap: fraction across the line or "gap below", expected start)
+                    let cases: [(String, String, String)] = [
+                        ("The first paragraph is short", "0.02", "The first paragraph"),
+                        ("The second paragraph talks", "0.5", "The second paragraph"),
+                        ("The second paragraph talks", "end", "The second paragraph"),
+                        ("The third paragraph has", "0.3", "The third paragraph"),
+                        ("The second item in a list", "0.1", "The second item"),
+                        ("The fifth paragraph closes", "0.9", "The fifth paragraph"),
+                        ("The first paragraph is short", "gap", "The first paragraph"),
+                        ("The fifth paragraph closes", "left", "The fifth paragraph"),
+                    ]
+                    var good = 0
+                    for (needle, at, expect) in cases {
+                        var found = grabber.findText(needle, pid: pid)
+                        for _ in 0..<10 where found == nil {
+                            try? await Task.sleep(nanoseconds: 300_000_000)
+                            found = grabber.findText(needle, pid: pid)
+                        }
+                        guard let f = found else { Log.write("probe-suite: “\(needle)” not on screen"); continue }
+                        let p: CGPoint = switch at {
+                        case "end": CGPoint(x: f.maxX - 3, y: f.maxY - 6)
+                        case "gap": CGPoint(x: f.minX + 40, y: f.maxY + 2)
+                        case "left": CGPoint(x: f.minX - 12, y: f.midY)
+                        default: CGPoint(x: f.minX + f.width * (Double(at) ?? 0.5), y: f.minY + 8)
+                        }
+                        let g = await grabber.grab(.paragraph, at: p)
+                        let raw = g?.text ?? ""
+                        let text = raw.hasPrefix("• ") ? String(raw.dropFirst(2)) : raw
+                        var boxes: [CGRect] = []
+                        if let loc = g?.locator {
+                            for w in text.split(separator: " ") { if let b = loc.locate(String(w), next: "") { boxes.append(b) } }
+                        }
+                        let words = text.split(separator: " ").count
+                        let block = boxes.isEmpty ? nil : boxes.dropFirst().reduce(boxes[0]) { $0.union($1) }
+                        // The highlight is right when every box sits inside the paragraph that was read.
+                        let ok = text.hasPrefix(expect) && boxes.count == words && block.map { abs($0.minY - f.minY) < 30 } == true
+                        if ok { good += 1 }
+                        Log.write("probe-suite: \(ok ? "OK  " : "FAIL") tap \(at) on “\(needle)” → \(g?.source ?? "nothing") “\(text.prefix(40))” — \(boxes.count)/\(words) words placed, first at y \(Int(boxes.first?.minY ?? -1)) (text at y \(Int(f.minY)))")
+                    }
+                    Log.write("probe-suite: \(good) of \(cases.count) right")
+                    TextGrabber.testHitPID = nil
+                }
             case "--probe-hit":
                 // "App|fx,fy": grabs a paragraph at that fraction of the app's window
                 // (hit-testing that app even when it's behind), then locates its words.
@@ -1148,6 +1222,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         Log.write("probe-hit boxes: \(boxes.joined(separator: " "))")
                         if let r = loc as? TextRunLocator { Log.write("probe-hit runs: \(r.debugRuns)") }
                         Log.write("probe-hit: locate \(ok) found, \(miss) missed, first box \(String(describing: firstBox)); \(loc.debugView)")
+                        // Where the boxes are relative to the tap: far off means a wrong highlight.
+                        let ys = boxes.compactMap { $0.split(separator: "@").last?.split(separator: ",").dropFirst().first.flatMap { Double($0) } }
+                        let off = ys.map { abs($0 - p.y) }
+                        Log.write("probe-hit: highlight check — first word \(Int(ys.first.map { $0 - p.y } ?? .nan)) px from the tap, \(off.filter { $0 > 250 }.count) of \(ys.count) words more than 250 px away")
                     }
                     TextGrabber.testHitPID = nil
                 }
