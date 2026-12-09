@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import EarshotCore
 import Foundation
@@ -78,6 +79,36 @@ final class Reader: ObservableObject {
     /// saved settings (a test that changed them and was cut short left Earshot
     /// at volume 0).
     var testMuted = false
+    /// No allowed output (no headphones) for a reading the user asked for:
+    /// offer "Read anyway". `retry` reads it again once speakers are allowed.
+    var onNoOutput: ((_ retry: @escaping () -> Void) -> Void)?
+    /// "Read anyway" was chosen in this tab (front app + window title).
+    private var speakersTab: (key: String, until: Date)?
+
+    /// The app and window (a browser tab's title) in front.
+    static func frontTabKey() -> String {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return "" }
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        var win: CFTypeRef?
+        var title: CFTypeRef?
+        if AXUIElementCopyAttributeValue(ax, kAXFocusedWindowAttribute as CFString, &win) == .success, let w = win {
+            AXUIElementCopyAttributeValue(w as! AXUIElement, kAXTitleAttribute as CFString, &title)
+        }
+        return "\(app.bundleIdentifier ?? app.localizedName ?? "?")|\(title as? String ?? "")"
+    }
+
+    /// Allows the Mac's speakers for readings in the tab in front (2 hours at most).
+    func allowSpeakersHere() {
+        speakersTab = (Self.frontTabKey(), Date().addingTimeInterval(2 * 3600))
+        Log.write("output: speakers allowed for this tab (\(speakersTab!.key.prefix(80)))")
+    }
+
+    /// Keeps the speaker permission only while its tab is in front.
+    private func refreshSpeakerPermission() {
+        guard let t = speakersTab else { audio.speakersAllowed = false; return }
+        if Date() > t.until { speakersTab = nil; audio.speakersAllowed = false; return }
+        audio.speakersAllowed = Self.frontTabKey() == t.key
+    }
     /// Listening stats for the Insights page.
     var insights: InsightsStore?
     /// When the current reading was asked for (to log how fast it started).
@@ -174,6 +205,15 @@ final class Reader: ObservableObject {
 
     private func readNow(_ raw: String, source: String, quiet: Bool, locator: WordLocator?,
                          onFinish: (() -> Void)?, onInterrupt: (() -> Void)?) -> Bool {
+        refreshSpeakerPermission()
+        if !quiet, audio.target(settings: settings) == nil, let ask = onNoOutput, !raw.isEmpty {
+            ask { [weak self] in
+                guard let self else { return }
+                self.allowSpeakersHere()
+                _ = self.readNow(raw, source: source, quiet: quiet, locator: locator, onFinish: onFinish, onInterrupt: onInterrupt)
+            }
+            return false
+        }
         let text = TextPrep.apply(settings.pronunciations, to: TextPrep.clean(raw, options: settings.textOptions))
         let mapped = TextPrep.pieces(text, technical: settings.technicalText)
         technical = mapped.map(\.technical)

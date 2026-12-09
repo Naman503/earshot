@@ -156,9 +156,20 @@ final class AudioOutput: ObservableObject {
     /// other allowed device that is connected. Nil means stay quiet.
     func target(settings: Settings) -> OutputDevice? {
         refreshDevices()
-        if let d = devices.first(where: { $0.id == defaultDeviceID }), isAllowed(d, settings: settings) { return d }
-        return devices.first { isAllowed($0, settings: settings) && $0.transport != kAudioDeviceTransportTypeVirtual }
+        if !debugNothingAllowed {
+            if let d = devices.first(where: { $0.id == defaultDeviceID }), isAllowed(d, settings: settings) { return d }
+            if let d = devices.first(where: { isAllowed($0, settings: settings) && $0.transport != kAudioDeviceTransportTypeVirtual }) { return d }
+        }
+        // "Read anyway" for this tab: the Mac's own output when no allowed one is there.
+        guard speakersAllowed else { return nil }
+        if let d = devices.first(where: { $0.id == defaultDeviceID }), d.transport != kAudioDeviceTransportTypeVirtual { return d }
+        return devices.first { $0.transport != kAudioDeviceTransportTypeVirtual }
     }
+
+    /// Set by the reader while "Read anyway" holds for the tab in front.
+    var speakersAllowed = false
+    /// Test only: behave as if no allowed output were connected.
+    var debugNothingAllowed = false
 
     /// Opening Bluetooth earbuds takes 0.3–0.9 s. `openInBackground` does it
     /// here, off the main thread, so the text grab and the voice request aren't

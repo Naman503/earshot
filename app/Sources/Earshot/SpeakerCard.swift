@@ -1,0 +1,109 @@
+import AppKit
+import SwiftUI
+
+/// "No headphones connected" with a "Read anyway" button, next to the pointer.
+/// Read anyway plays this reading — and later ones in the same tab — on the
+/// Mac's own speakers.
+@MainActor
+final class SpeakerCard {
+    private let panel: NSPanel
+    private let model = Model()
+    private var hideWork: DispatchWorkItem?
+    static let size = NSSize(width: 330, height: 50)
+
+    final class Model: ObservableObject {
+        @Published var hovering = false
+        var readAnyway: () -> Void = {}
+        var cancel: () -> Void = {}
+    }
+
+    init() {
+        panel = NSPanel(contentRect: NSRect(origin: .zero, size: Self.size),
+                        styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
+        panel.isFloatingPanel = true
+        panel.level = .statusBar
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = HUD.overlayBehavior
+        panel.contentView = NSHostingView(rootView: SpeakerCardView(model: model))
+    }
+
+    func show(near point: NSPoint, readAnyway: @escaping () -> Void) {
+        model.readAnyway = { [weak self] in self?.hide(); readAnyway() }
+        model.cancel = { [weak self] in self?.hide() }
+        let s = Self.size
+        let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main
+        let area = screen?.visibleFrame ?? .zero
+        // Just below and right of the pointer, kept on screen.
+        var origin = NSPoint(x: point.x + 12, y: point.y - s.height - 16)
+        origin.x = min(max(origin.x, area.minX + 8), area.maxX - s.width - 8)
+        if origin.y < area.minY + 8 { origin.y = point.y + 16 }
+        origin.y = min(origin.y, area.maxY - s.height - 8)
+        panel.setFrameOrigin(origin)
+        panel.alphaValue = 1
+        panel.orderFrontRegardless()
+        Log.write("output: no headphones — offered “Read anyway”")
+        scheduleHide(after: 8)
+    }
+
+    func hide() {
+        hideWork?.cancel()
+        panel.orderOut(nil)
+    }
+
+    func snapshot(to url: URL) -> String {
+        guard let view = panel.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return "no view" }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+        return "visible=\(panel.isVisible) frame=\(panel.frame)"
+    }
+
+    /// Test only: as if the button were pressed.
+    func debugPress() { model.readAnyway() }
+
+    private func scheduleHide(after seconds: Double) {
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if self.model.hovering { self.scheduleHide(after: 2) } else { self.hide() }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+}
+
+private struct SpeakerCardView: View {
+    @ObservedObject var model: SpeakerCard.Model
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "headphones.slash")
+                .font(.system(size: 15))
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("No headphones connected").lineLimit(1).fixedSize().font(.system(size: 12, weight: .semibold))
+                Text("Speakers, just for this tab").lineLimit(1).fixedSize().font(.system(size: 10.5)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 2)
+            Button("Read anyway", action: model.readAnyway)
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+            if model.hovering {
+                Button(action: model.cancel) {
+                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                        .frame(width: 14, height: 14)
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+            }
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 9)
+        .frame(width: SpeakerCard.size.width, height: SpeakerCard.size.height)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.1)))
+        .onHover { model.hovering = $0 }
+    }
+}

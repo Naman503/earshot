@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private(set) var pageWatcher: PageWatcher!
     private var autoReadNudge: AutoReadNudge?
     private var readyCard: ReadyCard!
+    private let speakerCard = SpeakerCard()
     private(set) var sessionWatcher: SessionWatcher!
     private(set) var listeningQueue: ListeningQueue!
     private(set) var insights: InsightsStore!
@@ -98,6 +99,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
         autoReadNudge = AutoReadNudge(watcher: pageWatcher) { [weak self] in self?.statusItem.button?.window?.frame }
+        reader.onNoOutput = { [weak self] retry in
+            guard let self, !Self.isSecondCopy || self.debugSpeakerTest else { return }
+            self.speakerCard.show(near: NSEvent.mouseLocation, readAnyway: retry)
+        }
         readyCard = ReadyCard(settings: settings, anchor: { [weak self] in self?.statusItem.button?.window?.frame },
                               play: { [weak self] in self?.listeningQueue.playOrSkip() })
 
@@ -511,6 +516,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The final reply of the chat in front, with the highlight; with no chat
     /// in front, the most recent finished Claude reply.
     func previewReadyCard() { readyCard.preview() }
+    private var debugSpeakerTest = false
 
     private func readLatestReply() {
         func fallback() {
@@ -717,6 +723,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 sessionWatcher = watcher
                 watcher.start()
+            case "--speaker-test":
+                // As if no headphones were connected: tap-reading offers "Read anyway";
+                // pressing it must pick the speakers. Nothing is played (stopped before sound).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    self.debugSpeakerTest = true
+                    self.reader.testMuted = true
+                    self.audio.debugNothingAllowed = true
+                    let first = self.reader.read("This is a test sentence for the speaker card.", source: "web text markers")
+                    Log.write("speaker-test: first read started=\(first), allowed now=\(self.audio.target(settings: self.settings)?.name ?? "none")")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Earshot/speaker-card.png")
+                        Log.write("speaker-test: card " + self.speakerCard.snapshot(to: url))
+                        self.audio.speakersAllowed = true
+                        Log.write("speaker-test: with Read anyway the reading would play on \(self.audio.target(settings: self.settings)?.name ?? "none")")
+                        self.audio.speakersAllowed = false
+                        self.speakerCard.hide()
+                    }
+                }
             case "--ready-test":
                 // Shows the ready card at the given place for a screenshot; the saved choice is untouched.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
