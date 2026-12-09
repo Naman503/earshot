@@ -208,17 +208,34 @@ final class TextGrabber {
     private var fitRatio: [pid_t: CGFloat] = [:]
     private var lineGlyph: [pid_t: CGFloat] = [:]
 
+    nonisolated(unsafe) static var debugMarkers = true
     func webGrab(_ unit: GrabUnit, web: AXUIElement, el: AXUIElement, at point: CGPoint) -> Grab? {
         // WebKit answers AXTextMarkerForPosition; Chromium doesn't, so walk the
         // element's lines and words to find the spot under the pointer.
         // Last resort: the start of the tapped text itself. Its paragraph is
         // still the right one to read, where giving up meant reading the
         // screen (slower, a weaker highlight, side panels mixed in).
-        guard let marker = paramValue(web, "AXTextMarkerForPosition", axPoint(point))
-                ?? markerByWalking(web: web, el: el, to: point)
-                ?? (role(el) == "AXStaticText" ? paramValue(web, "AXTextMarkerRangeForUIElement", el)
-                        .flatMap { CFGetTypeID($0) == AXTextMarkerRangeGetTypeID() ? AXTextMarkerRangeCopyStartMarker($0 as! AXTextMarkerRange) as CFTypeRef : nil } : nil)
-        else { return nil }
+        var how = "position"
+        var found: CFTypeRef? = paramValue(web, "AXTextMarkerForPosition", axPoint(point))
+        if found == nil {
+            how = "walking"
+            found = markerByWalking(web: web, el: el, to: point)
+        }
+        if found == nil, role(el) == "AXStaticText",
+           let r = paramValue(web, "AXTextMarkerRangeForUIElement", el), CFGetTypeID(r) == AXTextMarkerRangeGetTypeID() {
+            how = "element start"
+            found = AXTextMarkerRangeCopyStartMarker(r as! AXTextMarkerRange)
+        }
+        guard let marker = found else {
+            if Self.debugMarkers { Log.write("grab: no marker (\(role(el) ?? "?"))") }
+            return nil
+        }
+        if Self.debugMarkers {
+            let word = paramValue(web, "AXNextWordEndTextMarkerForTextMarker", marker)
+                .flatMap { paramValue(web, "AXTextMarkerRangeForUnorderedTextMarkers", [marker, $0] as CFArray) }
+                .flatMap { paramString(web, "AXStringForTextMarkerRange", $0) } ?? "?"
+            Log.write("grab: marker by \(how), word there “\(word.prefix(30))”, element “\(string(el, kAXValueAttribute)?.prefix(30) ?? "")”")
+        }
         var range: CFTypeRef?
         switch unit {
         case .sentence:
@@ -261,7 +278,10 @@ final class TextGrabber {
         case .selection:
             return nil
         }
-        guard let range, var text = paramString(web, "AXStringForTextMarkerRange", range) else { return nil }
+        guard let range, var text = paramString(web, "AXStringForTextMarkerRange", range) else {
+            if Self.debugMarkers { Log.write("grab: no \(unit.rawValue) text at the marker") }
+            return nil
+        }
         text = String(text.prefix(maxChars)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         let rect = [.paragraph, .sentence, .section].contains(unit) ? paramRect(web, "AXBoundsForTextMarkerRange", range) : nil
@@ -526,11 +546,19 @@ final class TextGrabber {
         guard let elRange = paramValue(web, "AXTextMarkerRangeForUIElement", el) else { return nil }
         let elEnd = AXTextMarkerRangeCopyEndMarker(elRange as! AXTextMarkerRange)
         var m: CFTypeRef = AXTextMarkerRangeCopyStartMarker(elRange as! AXTextMarkerRange)
+        // Stay inside the element: Chromium's "next line" runs on past its end.
+        let budget = (paramString(web, "AXStringForTextMarkerRange", elRange)?.count ?? 0) + 2
+        var walked = 0
         for _ in 0..<400 {
             guard let line = paramValue(web, "AXLineTextMarkerRangeForTextMarker", m),
                   let box = paramRect(web, "AXBoundsForTextMarkerRange", line) else { break }
             let lineStart = AXTextMarkerRangeCopyStartMarker(line as! AXTextMarkerRange)
-            if point.y <= box.maxY + 2, point.y >= box.minY - 40 {
+            walked += paramString(web, "AXStringForTextMarkerRange", line)?.count ?? 0
+            if walked > budget + 40 { break }
+            // A "line" taller than a few lines of text is a placeholder whose box
+            // is the whole panel (Claude's hidden "Loading..." at the top of the
+            // chat): it contains every point, so it was picked for every tap.
+            if box.height <= 80, point.y <= box.maxY + 2, point.y >= box.minY - 40 {
                 return wordMarker(web: web, from: lineStart, lineEnd: AXTextMarkerRangeCopyEndMarker(line as! AXTextMarkerRange), x: point.x) ?? lineStart
             }
             // Next line: one past this line's end, staying inside the element.
@@ -1424,6 +1452,30 @@ final class TextGrabber {
             }
         }
         walk(hit)
+        // Chromium sometimes reports a stale box for a block (Claude's reply
+        // article came back 50 px tall while its text ran far below), so its
+        // children were never opened and the whole chat was "the paragraph".
+        // Look again opening every branch, trusting only the text's own box.
+        if best == nil, r != "AXScrollArea" {
+            let deadline = Date().addingTimeInterval(0.25)
+            visited = 0
+            func walkAll(_ e: AXUIElement) {
+                guard visited < 6000, Date() < deadline else { return }
+                visited += 1
+                for c in children(e) {
+                    if string(c, kAXSubroleAttribute) == "AXEmptyGroup" { continue }
+                    if role(c) == "AXStaticText" {
+                        guard let f = frame(c), f.contains(p) else { continue }
+                        let area = f.width * f.height
+                        if best == nil || area < best!.1 { best = (c, area) }
+                    } else {
+                        walkAll(c)
+                    }
+                }
+            }
+            walkAll(hit)
+            if best != nil { Log.write("grab: found the text under the pointer below a block with a wrong box (\(visited) looked at)") }
+        }
         // An empty layer over the whole page (ChatGPT lays one across its
         // window) catches the hit but holds no text: search the page instead.
         if best == nil, string(hit, kAXSubroleAttribute) == "AXEmptyGroup" || children(hit).isEmpty,
