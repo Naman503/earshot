@@ -6,7 +6,7 @@ import SwiftUI
 /// asks again.
 @MainActor
 final class SpeakerCard {
-    private let panel: NSPanel
+    private var panel: NSPanel
     private let model = Model()
     private var hideWork: DispatchWorkItem?
     static let size = NSSize(width: 330, height: 50)
@@ -21,7 +21,14 @@ final class SpeakerCard {
     }
 
     init() {
-        panel = NSPanel(contentRect: NSRect(origin: .zero, size: Self.size),
+        panel = Self.makePanel(model: model)
+    }
+
+    /// A fresh window for the card. After the Mac sleeps or the displays
+    /// change, an old window can stay "visible" yet never reach the screen
+    /// (taps said “offered”, nothing showed); then the card is rebuilt.
+    private static func makePanel(model: Model) -> NSPanel {
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: Self.size),
                         styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
         panel.isFloatingPanel = true
         panel.level = .statusBar
@@ -31,6 +38,7 @@ final class SpeakerCard {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = HUD.overlayBehavior
         panel.contentView = NSHostingView(rootView: SpeakerCardView(model: model))
+        return panel
     }
 
     /// The same card for a tap during a call or meeting.
@@ -39,7 +47,7 @@ final class SpeakerCard {
     }
 
     func show(near point: NSPoint, title: String = "No headphones connected", detail: String = "On the speakers, this time only",
-              icon: String = "headphones.slash", readAnyway: @escaping () -> Void) {
+              icon: String = "headphones.slash", rebuilt: Bool = false, readAnyway: @escaping () -> Void) {
         model.title = title
         model.detail = detail
         model.icon = icon
@@ -56,7 +64,16 @@ final class SpeakerCard {
         panel.setFrameOrigin(origin)
         panel.alphaValue = 1
         panel.orderFrontRegardless()
-        Log.write("output: \(title) — offered “Read anyway”")
+        Log.write("output: \(title) — offered “Read anyway” (card visible=\(panel.isVisible), active space=\(panel.isOnActiveSpace), window \(panel.windowNumber), at \(Int(origin.x)),\(Int(origin.y)))")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            let onScreen = self.panel.occlusionState.contains(.visible) && self.panel.isOnActiveSpace
+            guard !onScreen, !rebuilt else { return }
+            Log.write("output: the card didn't reach the screen; rebuilding it")
+            self.panel.orderOut(nil)
+            self.panel = Self.makePanel(model: self.model)
+            self.show(near: point, title: title, detail: detail, icon: icon, rebuilt: true, readAnyway: readAnyway)
+        }
         scheduleHide(after: 8)
     }
 
