@@ -360,10 +360,10 @@ final class Reader: ObservableObject {
             let id = readID
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let self, self.readID == id, self.state != .paused else { return }
-                self.audio.player.play()
+                self.audio.playSafely()
             }
         } else {
-            audio.player.play()
+            audio.playSafely()
         }
         setState(.preparing)
         fill()
@@ -428,7 +428,7 @@ final class Reader: ObservableObject {
                 return
             }
             if device.id != deviceID || !audio.engine.isRunning { restartAt(index, on: device) }
-            audio.player.play()
+            audio.playSafely()
             quietOthers()
             pausedByRoute = false
             setState(scheduled.isEmpty ? .preparing : .speaking)
@@ -645,7 +645,7 @@ final class Reader: ObservableObject {
             versions[playing] = nil
             index = playing + 1
         }
-        if state != .paused { audio.player.play() }
+        if state != .paused { audio.playSafely() }
         applyAudioSettings()
         scheduleReady()
         fill()
@@ -763,7 +763,7 @@ final class Reader: ObservableObject {
         }
         index = resumeAt
         position = min(resumeAt, chunks.count)
-        if state != .paused { audio.player.play() }
+        if state != .paused { audio.playSafely() }
         applyAudioSettings()
         if index < chunks.count { fill() }
     }
@@ -981,7 +981,7 @@ final class Reader: ObservableObject {
         index = i
         show(i)
         let wasPaused = state == .paused
-        if !wasPaused { audio.player.play() }
+        if !wasPaused { audio.playSafely() }
         fill()
         scheduleReady()
         if !wasPaused, scheduled.isEmpty { setState(.preparing) }

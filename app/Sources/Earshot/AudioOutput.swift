@@ -344,4 +344,22 @@ final class AudioOutput: ObservableObject {
         }
         return Array(UnsafeBufferPointer(start: outBuf.floatChannelData![0], count: Int(outBuf.frameLength)))
     }
+
+    /// Starts the player, but never on a stopped engine: AVAudioPlayerNode
+    /// throws an Objective-C exception there (Swift can't catch it), which
+    /// quit the whole app when earbuds dropped or the output changed mid-way.
+    @discardableResult
+    func playSafely() -> Bool {
+        if !engine.isRunning {
+            engine.prepare()
+            do { try engine.start() } catch {
+                Log.write("audio: engine wouldn't start (\(error.localizedDescription)); not playing")
+                return false
+            }
+            Log.write("audio: engine had stopped; started it again before playing")
+        }
+        guard engine.isRunning, engine.attachedNodes.contains(player), player.engine != nil else { return false }
+        player.play()
+        return true
+    }
 }
