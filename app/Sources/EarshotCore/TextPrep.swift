@@ -22,11 +22,21 @@ public enum TextPrep {
     /// The plugin name can be glued on, on its own line, or the note wrapped.
     public static func dropHookNotes(_ text: String) -> String {
         guard text.contains("hook was skipped") else { return text }
+        let mark = "\u{1}"
+        // Only the note itself: "its classic.Stop hook was skipped." plus its
+        // "“x” runs first and sent the event on past it." sentence, if there.
         var s = text.replacingOccurrences(
-            of: #"(?:(?<=^|\n)[\w.@/-]{2,50}[ \t]*\n?[ \t]*)?its classic\.\w+ hook was skipped\.[\s\S]{0,240}?event on past it\.?"#,
-            with: "\n", options: .regularExpression)
-        // Any other wording of the same kind of note: drop the whole line.
-        s = s.replacingOccurrences(of: #"(?m)^[^\n]*\bhook was skipped\b[^\n]*$"#, with: "", options: .regularExpression)
+            of: #"its classic\.\w+ hook was skipped\.(?:\s*["“”][^"“”\n]{1,60}["“”]\s+runs first(?:\s+\S+){0,12}?\s+past\s+it\.?)?"#,
+            with: mark, options: .regularExpression)
+        // Other wordings: just the sentence that says it, never its paragraph.
+        s = s.replacingOccurrences(of: #"[^.!?\n\x{01}\s][^.!?\n\x{01}]*\bhook was skipped\b[^.!?\n]*[.!?]?(?:\s*["“”][^"“”\n]{1,60}["“”]\s+runs first[^.\n]*\.?)?"#,
+                                   with: mark, options: .regularExpression)
+        // The plugin name before it: glued on ("session-boardits"), a
+        // hyphenated name before it, or alone on the line above.
+        s = s.replacingOccurrences(of: #"(?:(?<=^|\n)[\w.@/-]{2,50}[ \t]*\n[ \t]*|(?<![\w.@/-])[\w.@/-]*-[\w.@/-]*[ \t]+|(?<![\w@/-])[\w@/-]{2,50})\x{01}"#,
+                                   with: mark, options: .regularExpression)
+        s = s.replacingOccurrences(of: #"[ \t]*\x{01}[ \t]*"#, with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"(?m)^ +| +$"#, with: "", options: .regularExpression)
         return s
     }
 

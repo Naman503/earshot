@@ -13,6 +13,9 @@ final class SpeakerCard {
 
     final class Model: ObservableObject {
         @Published var hovering = false
+        @Published var title = "No headphones connected"
+        @Published var detail = "On the speakers, this time only"
+        @Published var icon = "headphones.slash"
         var readAnyway: () -> Void = {}
         var cancel: () -> Void = {}
     }
@@ -30,7 +33,16 @@ final class SpeakerCard {
         panel.contentView = NSHostingView(rootView: SpeakerCardView(model: model))
     }
 
-    func show(near point: NSPoint, readAnyway: @escaping () -> Void) {
+    /// The same card for a tap during a call or meeting.
+    func showInCall(near point: NSPoint, readAnyway: @escaping () -> Void) {
+        show(near: point, title: "You're in a call", detail: "Nothing plays unless you ask, this time only", icon: "phone.fill", readAnyway: readAnyway)
+    }
+
+    func show(near point: NSPoint, title: String = "No headphones connected", detail: String = "On the speakers, this time only",
+              icon: String = "headphones.slash", readAnyway: @escaping () -> Void) {
+        model.title = title
+        model.detail = detail
+        model.icon = icon
         model.readAnyway = { [weak self] in self?.hide(); readAnyway() }
         model.cancel = { [weak self] in self?.hide() }
         let s = Self.size
@@ -44,7 +56,7 @@ final class SpeakerCard {
         panel.setFrameOrigin(origin)
         panel.alphaValue = 1
         panel.orderFrontRegardless()
-        Log.write("output: no headphones — offered “Read anyway”")
+        Log.write("output: \(title) — offered “Read anyway”")
         scheduleHide(after: 8)
     }
 
@@ -79,12 +91,12 @@ private struct SpeakerCardView: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: "headphones.slash")
+            Image(systemName: model.icon)
                 .font(.system(size: 15))
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 1) {
-                Text("No headphones connected").lineLimit(1).fixedSize().font(.system(size: 12, weight: .semibold))
-                Text("On the speakers, this time only").lineLimit(1).fixedSize().font(.system(size: 10.5)).foregroundStyle(.secondary)
+                Text(model.title).lineLimit(1).fixedSize().font(.system(size: 12, weight: .semibold))
+                Text(model.detail).lineLimit(1).fixedSize().font(.system(size: 10.5)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 2)
             Button("Read anyway", action: model.readAnyway)

@@ -66,6 +66,13 @@ final class Reader: ObservableObject {
     private var callTimer: Timer?
     private var checkingCall = false
     private var pausedForCall = false
+    /// "Read anyway" during a call, for the next reading only.
+    private var callOnce = false
+    /// This reading was asked for during a call: don't pause it for the call,
+    /// and never touch the call's audio (play/pause could mute a meeting).
+    private var duringCall = false
+    /// Asks before reading during a call; the closure reads anyway.
+    var onInCall: ((@escaping () -> Void) -> Void)?
     /// Runs when this reading is cut short (Esc, a new tap, headphones gone).
     private var onInterrupt: (() -> Void)?
     private let lookahead = 4
@@ -185,6 +192,28 @@ final class Reader: ObservableObject {
         audio.speakersAllowed = speakersOnce
         speakersOnce = false
         if audio.speakersAllowed { Log.write("output: speakers allowed for this one reading") }
+        // In a call or meeting: nothing that starts on its own makes a sound
+        // (notifications, cues, auto-read). A tap asks first, every time.
+        let callAllowed = callOnce
+        callOnce = false
+        duringCall = false
+        if settings.pauseForCalls, CallWatch.shared.inCall, !raw.isEmpty {
+            if callAllowed {
+                duringCall = true
+                Log.write("read: in a call, read anyway (media left alone)")
+            } else if quiet {
+                Log.write("read: in a call, not reading (\(source))")
+                return false
+            } else if let ask = onInCall {
+                Log.write("read: in a call, asked before reading")
+                ask { [weak self] in
+                    guard let self else { return }
+                    self.callOnce = true
+                    _ = self.readNow(raw, source: source, quiet: quiet, locator: locator, onFinish: onFinish, onInterrupt: onInterrupt)
+                }
+                return false
+            }
+        }
         if !quiet, audio.target(settings: settings) == nil, let ask = onNoOutput, !raw.isEmpty {
             ask { [weak self] in
                 guard let self else { return }
@@ -311,7 +340,7 @@ final class Reader: ObservableObject {
         // instead of one after the other.
         fill()
         // Checking whether other media really plays takes a moment; the voice is already on its way.
-        if effectiveMediaPolicy == .pauseAndResume, !testMuted, !media.hasPaused { media.pauseOthers() }
+        if effectiveMediaPolicy == .pauseAndResume, !testMuted, !duringCall, !CallWatch.shared.inCall, !media.hasPaused { media.pauseOthers() }
         do {
             try audio.prepare(device: device)
         } catch {
@@ -425,7 +454,7 @@ final class Reader: ObservableObject {
     private func watchForCalls(_ on: Bool) {
         callTimer?.invalidate()
         callTimer = nil
-        guard on, settings.pauseForCalls else { return }
+        guard on, settings.pauseForCalls, !duringCall else { return }
         callTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.state == .speaking || self.state == .preparing, !self.checkingCall else { return }
@@ -1108,7 +1137,7 @@ final class Reader: ObservableObject {
     /// the output was just reconfigured and speech should wait a moment.
     @discardableResult
     private func quietOthers() -> Bool {
-        guard effectiveMediaPolicy == .duck, !testMuted else { return false }
+        guard effectiveMediaPolicy == .duck, !testMuted, !duringCall, !CallWatch.shared.inCall else { return false }
         guard ducker.isLingering || !MediaControl.playingApps().isEmpty else { return false }
         var fresh = false
         if !ducker.duck(to: settings.duckLevel, freshlyBuilt: &fresh), !media.hasPaused { media.pauseOthers() }

@@ -24,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var autoReadNudge: AutoReadNudge?
     private var readyCard: ReadyCard!
     private var lastCard: [String: Date] = [:]
+    private var heldInCall: Set<String> = []
+    private var cardGap: [String: TimeInterval] = [:]
     private let speakerCard = SpeakerCard()
     private(set) var sessionWatcher: SessionWatcher!
     private(set) var listeningQueue: ListeningQueue!
@@ -54,7 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         listeningQueue = ListeningQueue(reader: reader, persist: !Self.isSecondCopy)
         sessionWatcher = SessionWatcher()
         sessionWatcher.onFinished = { [weak self] in self?.sessionFinished($0) }
-        sessionWatcher.onResumed = { [weak self] in self?.listeningQueue.remove(session: $0) }
+        sessionWatcher.onResumed = { [weak self] in
+            self?.listeningQueue.remove(session: $0)
+        }
         holdKeys = HoldKeys(settings: settings, reader: reader)
         if !Self.isSecondCopy {
             holdKeys.start()
@@ -101,6 +105,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
         autoReadNudge = AutoReadNudge(watcher: pageWatcher) { [weak self] in self?.statusItem.button?.window?.frame }
+        reader.onInCall = { [weak self] retry in
+            guard let self, !Self.isSecondCopy else { return }
+            self.speakerCard.showInCall(near: NSEvent.mouseLocation, readAnyway: retry)
+        }
+        if !Self.isSecondCopy {
+            CallWatch.shared.start()
+            CallWatch.shared.onEnd.append { [weak self] in self?.callEnded() }
+        }
         reader.onNoOutput = { [weak self] retry in
             guard let self, !Self.isSecondCopy || self.debugSpeakerTest else { return }
             self.speakerCard.show(near: NSEvent.mouseLocation, readAnyway: retry)
@@ -511,17 +523,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Log.write("sessions: “\(f.title.prefix(50))” finished (\(f.text.count) chars)")
         if settings.queueReplies { listeningQueue.add(f) }
         guard settings.sessionDoneCue != "off" else { return }
+        // In a call or meeting: no card, no sound. One quiet card when it ends.
+        if settings.pauseForCalls, CallWatch.shared.inCall {
+            heldInCall.insert(SessionTranscript.shortName(f.title))
+            Log.write("sessions: in a call, holding the card for “\(f.title.prefix(40))” until it ends")
+            return
+        }
         // A session that ends turn after turn (a loop) cues once in a while.
         if let last = lastCue[f.session], Date().timeIntervalSince(last) < 30 { return }
         // A session that ends turn after turn (waiting on you, or looping)
         // shows its card once in 10 minutes; the queue still keeps its latest reply.
-        if let shown = lastCard[f.session], Date().timeIntervalSince(shown) < 600 {
+        // Each card it shows without you listening doubles the wait, up to an hour
+        // (a session checking in every 10 minutes stops tapping your shoulder).
+        let gap = cardGap[f.session] ?? 600
+        if let shown = lastCard[f.session], Date().timeIntervalSince(shown) < gap {
             lastCue[f.session] = Date()
             Log.write("sessions: card for “\(f.title.prefix(40))” skipped (shown \(Int(Date().timeIntervalSince(shown) / 60)) min ago)")
             return
         }
+        // Shown already a little while ago: a session checking in on its own.
+        // (Loops send themselves new prompts, so a quiet two hours is what resets it.)
+        let repeating = lastCard[f.session].map { Date().timeIntervalSince($0) < 7200 } ?? false
         lastCard[f.session] = Date()
-        let spokeRecently = lastCue[f.session].map { Date().timeIntervalSince($0) < 300 } ?? false
+        cardGap[f.session] = repeating ? min(gap * 2, 3600) : 600
+        // Its name is said only the first time in a run; repeats get the card alone.
+        let spokeRecently = repeating || (lastCue[f.session].map { Date().timeIntervalSince($0) < 300 } ?? false)
         lastCue[f.session] = Date()
         let name = SessionTranscript.shortName(f.title)
         let key = settings.queueReplies ? settings.shortcuts[.playQueue].map { "\(HotKeys.describe($0)) to listen" } : nil
@@ -533,6 +559,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // The name is said at most once in five minutes per session.
         guard settings.sessionDoneCue == "speak", !spokeRecently, !reader.isActive, !claudeInFront, reader.canPlayNow else { return }
         reader.read("\(name), done.", source: "cue", quiet: true)
+    }
+
+    /// After a call: one silent card for what finished during it.
+    private func callEnded() {
+        guard !heldInCall.isEmpty else { return }
+        let names = heldInCall.sorted()
+        heldInCall = []
+        let key = settings.queueReplies ? settings.shortcuts[.playQueue].map { "\(HotKeys.describe($0)) to listen" } : nil
+        let title = names.count == 1 ? "\(names[0]) is ready" : "\(names.count) replies ready"
+        Log.write("notice: after the call, \(title)")
+        readyCard.show(title: title, detail: key ?? "Finished during your call")
     }
 
     /// The final reply of the chat in front, with the highlight; with no chat
@@ -745,6 +782,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 sessionWatcher = watcher
                 watcher.start()
+            case "--call-test":
+                // As if in a meeting: things that start on their own stay silent, a
+                // tap asks first, and "Read anyway" goes on. Nothing plays: there's
+                // no output allowed, so the reading stops at the headphones check.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    CallWatch.shared.debugSet(true)
+                    self.audio.debugNothingAllowed = true
+                    let auto = self.reader.read("A notification that must stay silent.", source: "notification", quiet: true)
+                    Log.write("call-test: notification started=\(auto)")
+                    var retry: (() -> Void)?
+                    self.reader.onInCall = { r in retry = r; Log.write("call-test: tap asked first") }
+                    self.reader.onNoOutput = { _ in Log.write("call-test: read anyway got past the call check") }
+                    let tap = self.reader.read("A tapped paragraph.", source: "web text markers")
+                    Log.write("call-test: tap started=\(tap)")
+                    retry?()
+                    self.reader.onInCall = { _ in Log.write("call-test: the next tap asked again") }
+                    _ = self.reader.read("Another tapped paragraph.", source: "web text markers")
+                }
             case "--speaker-test":
                 // As if no headphones were connected: tap-reading offers "Read anyway";
                 // pressing it must pick the speakers. Nothing is played (stopped before sound).

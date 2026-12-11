@@ -580,6 +580,14 @@ final class HookNoteTests: XCTestCase {
         let spaced = "project-memory its classic.PostCompact hook was skipped. \"cc-plugin-sec-default\" runs first and sent the event on past it."
         XCTAssertEqual(TextPrep.clean(spaced), "")
         XCTAssertEqual(TextPrep.clean("The hook ran fine."), "The hook ran fine.")
+        // Same line as the reply's paragraph: only the note goes.
+        let inline = "Both are the normal retry path, not real failures. session-boardits classic.Stop hook was skipped. “cc-plugin-sec-default” runs first and sent the event on past it. Shall I go on?"
+        XCTAssertEqual(TextPrep.clean(inline), "Both are the normal retry path, not real failures. Shall I go on?")
+        let cut = "Both are fine. session-boardits classic.Stop hook was skipped. \"cc-plugin-sec"
+        XCTAssertEqual(TextPrep.clean(cut), "Both are fine. \"cc-plugin-sec")
+        XCTAssertEqual(TextPrep.clean("Real failures.session-boardits classic.Stop hook was skipped. Next."), "Real failures. Next.")
+        let other = "All good. The Stop hook was skipped by a plugin. Next step is ready."
+        XCTAssertEqual(TextPrep.clean(other), "All good. Next step is ready.")
     }
 }
 

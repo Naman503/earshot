@@ -139,7 +139,7 @@ final class ListeningQueue: ObservableObject {
         self.persist = persist
         if persist, let data = UserDefaults.standard.data(forKey: "listeningQueue"),
            let saved = try? JSONDecoder().decode([Item].self, from: data) {
-            items = saved.filter { $0.at > Date().addingTimeInterval(-3 * 86400) }
+            items = saved.filter { $0.at > Date().addingTimeInterval(-86400) }
         }
     }
 
@@ -151,7 +151,10 @@ final class ListeningQueue: ObservableObject {
 
     /// Only a session's latest reply is kept.
     func add(_ f: SessionWatcher.Finished) {
-        items.removeAll { $0.session == f.session }
+        // Replies left unheard for a day are stale: "26 waiting" helps no one.
+        let before = items.count
+        items.removeAll { $0.session == f.session || $0.at < Date().addingTimeInterval(-86400) }
+        if before - items.count > 1 { Log.write("queue: let go of \(before - items.count - 1) replies older than a day") }
         items.append(Item(id: f.id, session: f.session, title: f.title, text: f.text, at: f.at))
         save()
         Log.write("queue: added “\(f.title.prefix(50))” (\(f.text.count) chars); \(waiting.count) waiting")

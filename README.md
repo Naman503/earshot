@@ -58,7 +58,8 @@ Earshot is one app for all of it: point at any paragraph, tap the trackpad, and 
 | **Follow along** | The spoken word is highlighted on the page and the page auto-scrolls like a teleprompter — trigger line, glide distance and easing are all configurable. Click any word to jump the voice there. |
 | **Headphones only** | Never speaks on the Mac speakers unless you allow it. With no headphones in, a tap offers "Read anyway", which uses the speakers for that one reading only; every tap asks again. Pauses when headphones disconnect, resumes when they're back. |
 | **Notification announcer** | "WhatsApp. Rahul. Read it?" — answer with a four-finger tap or ⌃⌥N. Long messages are summarized on-device first. Playing media can duck or pause while a notification is read. |
-| **Media aware** | Other audio (videos, Spotify, calls) ducks while Earshot speaks and fades back after — or pauses outright, your choice. |
+| **Media aware** | Other audio (videos, Spotify) ducks while Earshot speaks and fades back after — or pauses outright, your choice. |
+| **Silent in meetings** | While another app uses the microphone, nothing plays on its own: no notifications, no ready cards or cues, and the call's audio is never touched. A tap asks first (“Read anyway”, that tap only); replies that finished during the call get one quiet card after it. |
 | **Summaries** | A 3–5 sentence spoken gist of any page or selection from Apple's on-device model, then "Read the whole page?". |
 | **Auto-read** | New text on chosen sites or apps — a chat reply, a search answer — is read once it stops changing. Your own typing is never read. |
 | **Insights** | How long you listened today, this week and overall; words heard and how long reading them yourself would take; your listening pace; when in the day you listen; which apps it comes from; streaks; and how long the listening queue would take. Kept on your Mac only — counts, never the text. |
@@ -140,7 +141,7 @@ Every shortcut and gesture below is rebindable in Settings.
 
 **Hindi.** Paragraphs that are mostly Devanagari switch to a Hindi voice automatically (choose which in Settings → Voice), so mixed Hindi/English pages read naturally end to end.
 
-**Pronunciations.** Teach it names and jargon once in Settings; reading pauses while another app is on a call.
+**Pronunciations.** Teach it names and jargon once in Settings.
 
 ## ⚙️ How it works
 
