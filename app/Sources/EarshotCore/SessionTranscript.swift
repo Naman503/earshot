@@ -82,7 +82,8 @@ public enum SessionTranscript {
     }
 
     /// A session title short enough to say: no emoji, at most `words` words.
-    public static func shortName(_ title: String, words: Int = 4) -> String {
+    public static func shortName(_ raw: String, words: Int = 4) -> String {
+        let title = raw.replacingOccurrences(of: "&", with: " and ")
         let plain = String(title.unicodeScalars.filter {
             CharacterSet.alphanumerics.contains($0) || $0 == " " || $0 == "-" || $0 == "." || $0 == "'"
         }.map(Character.init))

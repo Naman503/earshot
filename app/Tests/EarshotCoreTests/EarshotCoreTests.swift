@@ -570,3 +570,19 @@ final class InsightsTests: XCTestCase {
         XCTAssertEqual(Insights.duration(3900), "1 h 05 min")
     }
 }
+
+final class HookNoteTests: XCTestCase {
+    func testDropsHookNotes() {
+        let glued = "Both are the normal retry path.\nsession-boardits classic.Stop hook was skipped. \"cc-plugin-sec-default\" runs first and sent the event on past it.\nNext paragraph."
+        XCTAssertEqual(TextPrep.clean(glued), "Both are the normal retry path.\nNext paragraph.")
+        let ownLine = "Done.\nsession-board\nits classic.Stop hook was skipped. \"cc-plugin-sec-default\" runs first and sent the\nevent on past it.\nShall I go on?"
+        XCTAssertEqual(TextPrep.clean(ownLine), "Done.\nShall I go on?")
+        let spaced = "project-memory its classic.PostCompact hook was skipped. \"cc-plugin-sec-default\" runs first and sent the event on past it."
+        XCTAssertEqual(TextPrep.clean(spaced), "")
+        XCTAssertEqual(TextPrep.clean("The hook ran fine."), "The hook ran fine.")
+    }
+}
+
+final class ShortNameTests: XCTestCase {
+    func testAmpersand() { XCTAssertEqual(SessionTranscript.shortName("⏳ 🔄 R & worldwide plan"), "R and worldwide plan") }
+}

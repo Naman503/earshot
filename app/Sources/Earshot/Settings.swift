@@ -131,7 +131,13 @@ final class Settings: ObservableObject {
     @Published var autoReadRules: [AutoReadRule] { didSet { saveJSON("autoReadRules", autoReadRules) } }
 
 
-    func mode(for app: String) -> NotificationMode { appModes[app] ?? notificationMode }
+    func mode(for app: String) -> NotificationMode {
+        if let m = appModes[app] { return m }
+        // Claude's "reply finished" banners repeat what the session card already
+        // says, and they cut into what you're listening to: quiet unless chosen.
+        if app == "Claude", sessionDoneCue != "off" { return .mute }
+        return notificationMode
+    }
 
     struct GestureEntry: Codable { var gesture: TrackpadTap; var action: ReadAction }
 

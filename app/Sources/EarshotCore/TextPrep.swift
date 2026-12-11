@@ -16,12 +16,27 @@ public enum TextPrep {
 
     /// Removes things that sound bad read aloud and normalizes whitespace,
     /// keeping paragraph breaks.
+    /// Claude Code's plugin notes ("session-board its classic.Stop hook was
+    /// skipped. "cc-plugin-sec-default" runs first and sent the event on past
+    /// it.") show up under almost every reply; they're never worth hearing.
+    /// The plugin name can be glued on, on its own line, or the note wrapped.
+    public static func dropHookNotes(_ text: String) -> String {
+        guard text.contains("hook was skipped") else { return text }
+        var s = text.replacingOccurrences(
+            of: #"(?:(?<=^|\n)[\w.@/-]{2,50}[ \t]*\n?[ \t]*)?its classic\.\w+ hook was skipped\.[\s\S]{0,240}?event on past it\.?"#,
+            with: "\n", options: .regularExpression)
+        // Any other wording of the same kind of note: drop the whole line.
+        s = s.replacingOccurrences(of: #"(?m)^[^\n]*\bhook was skipped\b[^\n]*$"#, with: "", options: .regularExpression)
+        return s
+    }
+
     public static func clean(_ text: String, options: Options = Options()) -> String {
         // Web pages mark embedded objects (links, images, buttons) with U+FFFC;
         // treat them as breaks so menus don't run into the article.
         var s = text.replacingOccurrences(of: "\u{FFFC}", with: "\n")
         // Screen-reader labels chat apps put before each message.
         s = dropChatLabels(s)
+        s = dropHookNotes(s)
         // Hidden keyboard hints chat apps give screen readers.
         s = s.replacingOccurrences(of: #"(?m)^\s*Use the up and down arrow keys to move between messages\.?\s*$"#, with: "", options: .regularExpression)
         s = speakableSymbols(s)

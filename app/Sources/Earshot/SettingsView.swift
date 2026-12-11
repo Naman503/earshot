@@ -356,6 +356,8 @@ private struct NotificationsTab: View {
                     if settings.knownApps.isEmpty {
                         Text("Apps show up here after their first notification.").foregroundStyle(.secondary)
                     }
+                    Text("Claude's own banners stay silent on “Usual”: the reply-ready card and listening queue cover them. Pick a mode for Claude below to hear them anyway.")
+                        .font(.caption).foregroundStyle(.secondary)
                     ForEach(settings.knownApps.sorted(), id: \.self) { app in
                         Picker(app, selection: Binding(
                             get: { settings.appModes[app].map { ModeChoice.mode($0) } ?? .usual },

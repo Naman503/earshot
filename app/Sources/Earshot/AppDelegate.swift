@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private(set) var pageWatcher: PageWatcher!
     private var autoReadNudge: AutoReadNudge?
     private var readyCard: ReadyCard!
+    private var lastCard: [String: Date] = [:]
     private let speakerCard = SpeakerCard()
     private(set) var sessionWatcher: SessionWatcher!
     private(set) var listeningQueue: ListeningQueue!
@@ -219,11 +220,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // A .common-mode timer keeps firing while a menu is open, so tracking
         // time doesn't count; a genuinely blocked main thread still delays it.
         var last = Date()
+        // While the Mac sleeps it wakes briefly now and then for upkeep (no
+        // screen); the gap before such a wake isn't the app being busy.
+        var asleep = false
+        var wokeAt = Date.distantPast
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in asleep = true }
+        ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { _ in asleep = true }
+        ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in asleep = false; wokeAt = Date() }
+        ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { _ in asleep = false; wokeAt = Date() }
         let t = Timer(timeInterval: 2, repeats: true) { _ in
             let now = Date()
             let lag = now.timeIntervalSince(last) - 2
             // Over 30 s is the Mac having slept, not the app being busy.
-            if lag > 0.3, lag < 30 { Log.write("stall: the app was busy for \(Int(lag * 1000)) ms") }
+            if lag > 0.3, lag < 30, !asleep, now.timeIntervalSince(wokeAt) > 5 {
+                Log.write("stall: the app was busy for \(Int(lag * 1000)) ms")
+            }
             last = now
         }
         t.tolerance = 0.1
@@ -501,6 +513,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard settings.sessionDoneCue != "off" else { return }
         // A session that ends turn after turn (a loop) cues once in a while.
         if let last = lastCue[f.session], Date().timeIntervalSince(last) < 30 { return }
+        // A session that ends turn after turn (waiting on you, or looping)
+        // shows its card once in 10 minutes; the queue still keeps its latest reply.
+        if let shown = lastCard[f.session], Date().timeIntervalSince(shown) < 600 {
+            lastCue[f.session] = Date()
+            Log.write("sessions: card for “\(f.title.prefix(40))” skipped (shown \(Int(Date().timeIntervalSince(shown) / 60)) min ago)")
+            return
+        }
+        lastCard[f.session] = Date()
         let spokeRecently = lastCue[f.session].map { Date().timeIntervalSince($0) < 300 } ?? false
         lastCue[f.session] = Date()
         let name = SessionTranscript.shortName(f.title)
