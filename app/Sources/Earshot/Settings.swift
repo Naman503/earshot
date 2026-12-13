@@ -94,6 +94,8 @@ final class Settings: ObservableObject {
     @Published var followStyle: String { didSet { save("followStyle", followStyle) } }
     /// Where "centre" keeps the line, as a fraction down the visible page.
     @Published var followCentre: Double { didSet { save("followCentre", followCentre) } }
+    /// "centre": how many lines are read before the page moves them up together.
+    @Published var followBlockLines: Int { didSet { save("followBlockLines", followBlockLines) } }
     @Published var pauseForCalls: Bool { didSet { save("pauseForCalls", pauseForCalls) } }
 
     // Output and media
@@ -230,6 +232,7 @@ final class Settings: ObservableObject {
         pauseForCalls = d.object(forKey: "pauseForCalls") as? Bool ?? true
         followStyle = d.string(forKey: "followStyle") ?? "centre"
         followCentre = d.object(forKey: "followCentre") as? Double ?? 0.4
+        followBlockLines = d.object(forKey: "followBlockLines") as? Int ?? 4
         showHUD = d.object(forKey: "showHUD") as? Bool ?? true
         outputPolicy = OutputPolicy(rawValue: d.string(forKey: "outputPolicy") ?? "") ?? .headphonesOnly
         allowedDeviceUIDs = d.stringArray(forKey: "allowedDeviceUIDs") ?? []

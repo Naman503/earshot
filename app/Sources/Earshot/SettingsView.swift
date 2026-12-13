@@ -977,6 +977,13 @@ private struct HighlightTab: View {
                             Text("Just above the middle").tag(0.4)
                             Text("In the middle").tag(0.5)
                         }
+                        Picker("Move the page every", selection: $settings.followBlockLines) {
+                            Text("line").tag(1)
+                            Text("2 lines").tag(2)
+                            Text("4 lines").tag(4)
+                            Text("6 lines").tag(6)
+                            Text("8 lines").tag(8)
+                        }
                     } else {
                         Stepper(value: $settings.autoScrollTrigger, in: 1...10) {
                             LabeledContent("Start scrolling when the line is", value: "\(settings.autoScrollTrigger) line\(settings.autoScrollTrigger == 1 ? "" : "s") from the bottom")
@@ -1013,7 +1020,7 @@ private struct HighlightTab: View {
             } header: {
                 Text("Follow along")
             } footer: {
-                Text("“Keep the spoken line in place” works like a teleprompter: the line being read stays at the same height and the page eases up one line at a time as the voice moves on. The pointer can be anywhere. Scroll or page yourself and it leaves the page alone; once you stop for the time above, it glides back to the spoken line.")
+                Text("“Keep the spoken line in place” works like a teleprompter: the page holds still while a few lines are read, then eases them up together so the spoken line is back at the same height. The pointer can be anywhere. Scroll or page yourself and it leaves the page alone; once you stop for the time above, it glides back to the spoken line.")
                     .font(.caption)
             }
             .disabled(!settings.highlightWords)

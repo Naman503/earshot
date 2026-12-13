@@ -967,7 +967,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     // Away from the pointer: the page must follow with the pointer elsewhere.
                     let m = NSEvent.mouseLocation, sf = NSScreen.main?.frame ?? .zero
                     let x = m.x < sf.midX ? sf.maxX - 740 : 40
-                    let w = NSWindow(contentRect: NSRect(x: x, y: m.y < sf.midY ? sf.maxY - 520 : 80, width: 700, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+                    // "under": the window sits under the pointer instead (smooth glides).
+                    let rect = value == "under" ? NSRect(x: m.x - 350, y: m.y - 210, width: 700, height: 420)
+                                                : NSRect(x: x, y: m.y < sf.midY ? sf.maxY - 520 : 80, width: 700, height: 420)
+                    let w = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
                     w.title = "Earshot follow test"
                     let web = WKWebView(frame: w.contentView!.bounds)
                     web.autoresizingMask = [.width, .height]

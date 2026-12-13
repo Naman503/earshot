@@ -131,7 +131,12 @@ final class HUD {
         // the page turns a few lines near the bottom.
         let centred = settings.followStyle == "centre"
         let target = view.minY + view.height * (centred ? settings.followCentre : settings.autoScrollReturn)
-        let nearBottom = centred ? box.midY - target > gap * 0.8 : roomBelow < gap * CGFloat(settings.autoScrollTrigger)
+        // It waits until the voice has gone the set number of lines past that
+        // spot (four by default), then moves them all up in one glide, so the
+        // page holds still while you read a block.
+        let block = CGFloat(max(1, settings.followBlockLines))
+        let nearBottom = centred ? box.midY - target > gap * (block - 0.2) || roomBelow < gap * 1.5
+                                 : roomBelow < gap * CGFloat(settings.autoScrollTrigger)
         guard nearBottom || outOfSight else { return }
         if glidesGaveUp { skip("glides stopped moving the page earlier; waiting for you to scroll"); return }
 
@@ -185,7 +190,7 @@ final class HUD {
         // Centred steps are a line or two: short, soft glides that keep pace
         // with the voice. Bigger moves (coming back to the line) take longer.
         let duration = outOfSight ? min(base + 0.4, base * 0.7 + Double(abs(dy)) / 2500)
-            : centred ? min(base, max(0.32, 0.26 + Double(abs(dy)) / 700)) : base
+            : centred ? min(max(base, 0.45), max(0.35, 0.3 + Double(abs(dy)) / 450)) : base
         lastAutoScroll = Date()
         stats.scrolled += 1
         let startY = box.midY
