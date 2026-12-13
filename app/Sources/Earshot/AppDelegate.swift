@@ -1303,7 +1303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             } else { miss += 1 }
                         }
                         Log.write("probe-hit boxes: \(boxes.joined(separator: " "))")
-                        if let r = loc as? TextRunLocator { Log.write("probe-hit runs: \(r.debugRuns)") }
+                        if let r = loc as? TextRunLocator { Log.write("probe-hit runs: \(r.debugRuns)"); Log.write("probe-hit cover: \(r.debugCover(view: w))") }
                         Log.write("probe-hit: locate \(ok) found, \(miss) missed, first box \(String(describing: firstBox)); \(loc.debugView)")
                         // Where the boxes are relative to the tap: far off means a wrong highlight.
                         let ys = boxes.compactMap { $0.split(separator: "@").last?.split(separator: ",").dropFirst().first.flatMap { Double($0) } }

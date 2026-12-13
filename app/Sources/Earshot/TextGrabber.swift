@@ -1694,7 +1694,11 @@ extension TextGrabber {
         var scroller: AXUIElement?
         var childHeight = chain.first.flatMap { frame($0) }?.height ?? 0
         for c in chain.dropFirst() {
-            guard let f = frame(c) else { continue }
+            // Claude has wrappers that report a 1-px-tall frame while their
+            // text spans the page; those aren't the scrolling box. (Taken
+            // for it, the whole page counted as "covered" and every word of
+            // the highlight was hidden.)
+            guard let f = frame(c), f.height >= 120 else { continue }
             if f.height < childHeight - 40 { scroller = c; break }
             childHeight = max(childHeight, f.height)
         }
@@ -1716,6 +1720,8 @@ extension TextGrabber {
             }
             return false
         }
+        // A scroller that ends in the top half of the view can't be the chat's.
+        guard sf.height >= 120, sf.maxY > view.midY else { return nil }
         let bottom = min(view.maxY, sf.maxY)
         var y = bottom - 4
         let limit = bottom - view.height * 0.5
@@ -1909,7 +1915,11 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
         } else {
             let current = lastRange.flatMap { r in runs.first { NSMaxRange(r) > $0.start && r.location < $0.start + $0.length } }
             let el = loaded ? (current ?? runs.first)?.element : nil
-            bottom = el.flatMap { grabber.uncoveredBottom(of: v, pid: pid, content: $0) } ?? v.maxY
+            let found = el.flatMap { grabber.uncoveredBottom(of: v, pid: pid, content: $0) } ?? v.maxY
+            // The message box and bars cover a strip at the bottom, never most
+            // of the window: an answer above the middle is a wrong guess.
+            if found < v.midY { Log.write("highlight: ignored a covered-bottom guess of y \(Int(found)) (above the middle)") }
+            bottom = found < v.midY ? v.maxY : found
             if cached.map({ abs($0.bottom - bottom) > 8 || $0.view != v }) ?? true, bottom < v.maxY - 8 {
                 Log.write("highlight: page shows down to y \(Int(bottom)); the bottom \(Int(v.maxY - bottom)) px are covered (message box or bars)")
             }
@@ -1970,6 +1980,13 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
     private var bottomCache: (view: CGRect, bottom: CGFloat?, at: Date)?
     private var scrollerBox: AXUIElement?
     private var scrollerAt: Date?
+
+    /// Test only: where the page's covered strip is judged to start, for the first run.
+    func debugCover(view v: CGRect) -> String {
+        guard let el = runs.first?.element else { return "no runs" }
+        let raw = grabber.uncoveredBottom(of: v, pid: pid, content: el)
+        return "scroller=\(grabber.scroller(of: el).flatMap { grabber.elementFrame($0) }.map { "\($0)" } ?? "none") bottom=\(raw.map { "\(Int($0))" } ?? "none")"
+    }
 
     var debugRuns: String {
         let v = viewport() ?? .zero
