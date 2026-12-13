@@ -474,7 +474,11 @@ final class HUD {
                     // The oldest check from 0.35–0.5 s ago: apps like Claude report
                     // text positions up to 0.2 s late, so a shorter window saw a
                     // page that was moving fine as "stopped" and cut glides short.
-                    let ago = p.first { let age = Date().timeIntervalSince($0.at); return age >= 0.35 && age <= 0.5 }
+                    // Earshot's own glides are short (about half a second) and are
+                    // measured once they're done; only a long one is judged midway,
+                    // on a longer window, since Claude sometimes reports moves later still.
+                    let lo = t.glide ? 0.6 : 0.35, hi = t.glide ? 0.8 : 0.5
+                    let ago = p.first { let age = Date().timeIntervalSince($0.at); return age >= lo && age <= hi }
                     if !t.frozen, let a = ago, let b = p.last {
                         // The text didn't budge for that long while steps kept
                         // coming: the page has stopped.

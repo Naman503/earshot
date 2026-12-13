@@ -15,8 +15,13 @@ public enum SessionTranscript {
 
     /// `tail` is the end of the file; its first line may be cut and is skipped
     /// when `partial` is set.
-    public static func parse(tail: String, partial: Bool = false) -> (title: String?, state: State) {
+    /// `automatic`: the latest turn wasn't started by you but by the session's
+    /// own background work (a monitor event, a finished task, a message from
+    /// another session, a scheduled wake-up). Those turns are progress notes,
+    /// not "your reply is ready".
+    public static func parse(tail: String, partial: Bool = false) -> (title: String?, state: State, automatic: Bool) {
         var title: String?
+        var automatic = false
         var state = State.unknown
         var replyID: String?
         var replyText: [String] = []
@@ -37,6 +42,7 @@ public enum SessionTranscript {
                 state = .working
                 replyID = nil
                 replyText = []
+                automatic = Self.isAutomatic(obj)
                 continue
             }
             let id = message["id"] as? String ?? obj["uuid"] as? String ?? ""
@@ -50,7 +56,19 @@ public enum SessionTranscript {
                 state = .working
             }
         }
-        return (title, state)
+        return (title, state, automatic)
+    }
+
+    /// A prompt that came from the session's own machinery, not from you.
+    static func isAutomatic(_ obj: [String: Any]) -> Bool {
+        if obj["isMeta"] as? Bool == true || obj["isCompactSummary"] as? Bool == true { return true }
+        if let origin = obj["origin"] as? [String: Any], let kind = origin["kind"] as? String { return kind != "human" }
+        // Older transcripts have no origin: go by the text's own markers.
+        let message = obj["message"] as? [String: Any]
+        let text = (message?["content"] as? String)
+            ?? (message?["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined(separator: " ") ?? ""
+        let head = text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40)
+        return ["<task-notification>", "<side-sessions-event>", "<ci-monitor-event>", "<<autonomous-loop", "Another Claude session sent"].contains { head.hasPrefix($0) }
     }
 
     /// Markdown as plain lines to speak: no symbols, links as their words,

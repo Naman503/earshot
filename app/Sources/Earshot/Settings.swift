@@ -232,7 +232,7 @@ final class Settings: ObservableObject {
         pauseForCalls = d.object(forKey: "pauseForCalls") as? Bool ?? true
         followStyle = d.string(forKey: "followStyle") ?? "centre"
         followCentre = d.object(forKey: "followCentre") as? Double ?? 0.4
-        followBlockLines = d.object(forKey: "followBlockLines") as? Int ?? 4
+        followBlockLines = d.object(forKey: "followBlockLines") as? Int ?? 6
         showHUD = d.object(forKey: "showHUD") as? Bool ?? true
         outputPolicy = OutputPolicy(rawValue: d.string(forKey: "outputPolicy") ?? "") ?? .headphonesOnly
         allowedDeviceUIDs = d.stringArray(forKey: "allowedDeviceUIDs") ?? []

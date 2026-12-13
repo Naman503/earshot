@@ -594,3 +594,13 @@ final class HookNoteTests: XCTestCase {
 final class ShortNameTests: XCTestCase {
     func testAmpersand() { XCTAssertEqual(SessionTranscript.shortName("⏳ 🔄 R & worldwide plan"), "R and worldwide plan") }
 }
+
+final class AutomaticTurnTests: XCTestCase {
+    func testOrigins() {
+        XCTAssertFalse(SessionTranscript.isAutomatic(["origin": ["kind": "human"], "message": ["content": "hi"]]))
+        XCTAssertTrue(SessionTranscript.isAutomatic(["origin": ["kind": "task-notification"], "message": ["content": "x"]]))
+        XCTAssertTrue(SessionTranscript.isAutomatic(["origin": ["kind": "peer"], "isMeta": true, "message": ["content": "x"]]))
+        XCTAssertTrue(SessionTranscript.isAutomatic(["message": ["content": "<task-notification> <task-id>a</task-id>"]]))
+        XCTAssertFalse(SessionTranscript.isAutomatic(["message": ["content": "Fix the bug"]]))
+    }
+}

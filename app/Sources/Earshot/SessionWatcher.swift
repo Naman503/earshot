@@ -85,7 +85,16 @@ final class SessionWatcher {
                 seen[path] = Seen(size: size, modified: modified, state: state, title: title)
                 let session = file.deletingPathExtension().lastPathComponent
                 guard case .finished(let id, let text) = state else {
-                    if case .finished = old?.state, state == .working { resumed.append(session) }
+                    // Only your own new prompt makes the last reply old news.
+                    if case .finished = old?.state, state == .working, !parsed.automatic { resumed.append(session) }
+                    continue
+                }
+                // A turn the session started by itself (background work checking
+                // in): not news, unless it ends by asking you something.
+                if parsed.automatic, !Self.asksYou(text) {
+                    if baselined, old.map({ if case .finished(let oldID, _) = $0.state { return oldID != id } else { return true } }) ?? true {
+                        Log.write("sessions: “\(title.prefix(40))” checked in on its own (background work); no card")
+                    }
                     continue
                 }
                 let item = Finished(session: session, title: title, text: text, id: id, at: modified)
@@ -100,6 +109,12 @@ final class SessionWatcher {
         }
         baselined = true
         return (finished.sorted { $0.at < $1.at }, resumed, latest)
+    }
+
+    /// The reply ends by asking you something.
+    nonisolated static func asksYou(_ text: String) -> Bool {
+        let last = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").last ?? ""
+        return last.trimmingCharacters(in: .whitespaces).hasSuffix("?")
     }
 
     private nonisolated static func tail(of file: URL, bytes: Int) -> (text: String, partial: Bool)? {
