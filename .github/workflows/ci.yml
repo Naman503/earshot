@@ -20,7 +20,7 @@ jobs:
 
   engine:
     name: Check the engine
-    runs-on: macos-15
+    runs-on: ubuntu-latest # only a lock-file check and a compile: no Mac needed (macOS runners queued past the timeout, Dec 2026)
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4
