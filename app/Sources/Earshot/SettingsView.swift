@@ -418,6 +418,11 @@ private struct AutoReadTab: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
+                Toggle("Offer a summary of long Claude replies", isOn: $settings.summarizeReplies)
+                Text("When you tap a long reply in Claude, a Summarize button shows at the top right of the window. Claude Haiku writes it through the claude command on this Mac (your own plan, about 1,500 tokens each). Every number, version and file name in it is checked against the reply; if one doesn't match, the whole reply is read instead. Read all goes back to the full reply.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
                 Toggle("Read new Claude replies by themselves", isOn: Binding(get: { settings.autoReadClaude }, set: { settings.autoReadClaude = $0 }))
                 Text("While Claude (the app or claude.ai) is in front, each new reply is read as soon as it stops changing — no tap. It waits for whatever you're already listening to.")
                     .font(.caption).foregroundStyle(.secondary)

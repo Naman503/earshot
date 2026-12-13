@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var heldInCall: Set<String> = []
     private var cardGap: [String: TimeInterval] = [:]
     private let speakerCard = SpeakerCard()
+    private let summaryPill = SummaryPill()
+    private let replySummarizer = ReplySummarizer()
     private(set) var sessionWatcher: SessionWatcher!
     private(set) var listeningQueue: ListeningQueue!
     private(set) var insights: InsightsStore!
@@ -359,6 +361,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Summary of the selection or the page under the pointer, then "Read the whole page?".
     private func summarize() {
         guard AXIsProcessTrusted() else { reader.flash("Earshot needs Accessibility permission"); return }
+        // In Claude: summarize the reply under the pointer with Haiku.
+        if settings.summarizeReplies, let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == Self.claudeBundleID {
+            let point = TextGrabber.pointer
+            let grabber = self.grabber
+            let pid = app.processIdentifier
+            Task {
+                let grab = await Task.detached { await grabber.grab(.paragraph, at: point) }.value
+                if let grab, let reply = await ReplySummarizer.findReply(containing: grab.text) {
+                    summarizeReply(reply, pid: pid)
+                } else if let latest = sessionWatcher.latest {
+                    summarizeReply(ReplySummary.Reply(id: latest.id, text: latest.text), pid: pid)
+                } else {
+                    reader.flash("No Claude reply found to summarize")
+                }
+            }
+            return
+        }
         guard Summarizer.available else {
             reader.flash("Summaries need Apple Intelligence — reading the page instead")
             grabAndRead(.fromHere)
@@ -406,101 +425,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pageWatcher.userRead(grab.text)
         listeningQueue.noteUserRead(grab.text)
         reader.read(grab.text, source: grab.source, locator: grab.locator)
+        offerReplySummary(for: grab.text)
     }
 
-    // MARK: Menu
+    // MARK: Claude reply summaries
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        // The live card: status, progress, playback controls, quick speed.
-        let header = NSMenuItem()
-        let card = NSHostingView(rootView: MenuHeader(reader: reader, kokoro: kokoro, settings: settings,
-                                                      output: audio.target(settings: settings)?.name))
-        card.setFrameSize(card.fittingSize)
-        header.view = card
-        menu.addItem(header)
-        if let today = insights.todayLine {
-            let line = NSMenuItem(title: today, action: #selector(openInsights), keyEquivalent: "")
-            line.target = self
-            menu.addItem(line)
-        }
-        menu.addItem(.separator())
-        add(menu, "Read under the pointer", .smartRead)
-        add(menu, "Read the clipboard", .clipboard)
-        add(menu, "Summarize this page", .summarize)
-        add(menu, "Read the latest reply", .readLatestReply)
-        let waiting = listeningQueue.waiting
-        if !waiting.isEmpty {
-            add(menu, "Play listening queue (\(waiting.count))", .playQueue)
-            let list = NSMenuItem(title: "Waiting replies", action: nil, keyEquivalent: "")
-            let sub = NSMenu()
-            for item in waiting {
-                let entry = NSMenuItem(title: String(SessionTranscript.shortName(item.title, words: 8).prefix(60)), action: #selector(playQueued(_:)), keyEquivalent: "")
-                entry.target = self
-                entry.representedObject = item.id
-                sub.addItem(entry)
+    private static let claudeBundleID = "com.anthropic.claudefordesktop"
+
+    /// Tapped text in Claude: if it's part of a long reply, show the Summarize pill.
+    private func offerReplySummary(for snippet: String) {
+        guard settings.summarizeReplies, let app = NSWorkspace.shared.frontmostApplication,
+              app.bundleIdentifier == Self.claudeBundleID else { return }
+        let pid = app.processIdentifier
+        Task {
+            guard let reply = await ReplySummarizer.findReply(containing: snippet) else {
+                Log.write("reply summary: no transcript reply contains the tapped text")
+                return
             }
-            sub.addItem(.separator())
-            let clear = NSMenuItem(title: "Clear the queue", action: #selector(clearQueue), keyEquivalent: "")
-            clear.target = self
-            sub.addItem(clear)
-            list.submenu = sub
-            menu.addItem(list)
+            guard reply.text.count >= ReplySummary.minChars, reader.isActive else { return }
+            Log.write("reply summary: offered for a \(reply.text.count)-char reply")
+            summaryPill.show(pid: pid, phase: .offer,
+                             summarize: { [weak self] in self?.summarizeReply(reply, pid: pid) },
+                             readAll: { [weak self] in self?.readWholeReply(reply) })
         }
-        add(menu, pageWatcher.pinnedTitle.map { "Stop auto-reading “\($0.prefix(40))”" } ?? "Auto-read new text on this page", .autoReadToggle)
-        // Quick control over auto-read: off, on, or held for a while.
-        let auto = NSMenuItem(title: "Auto-read replies", action: #selector(menuAction(_:)), keyEquivalent: "")
-        auto.target = self
-        auto.representedObject = ReadAction.autoReadOnOff.rawValue
-        auto.state = settings.autoReadEnabled ? .on : .off
-        menu.addItem(auto)
-        if settings.autoReadEnabled {
-            let pause = NSMenuItem(title: pageWatcher.isPaused ? "Resume auto-read now" : "Pause auto-read for 1 hour",
-                                   action: #selector(pauseAutoRead), keyEquivalent: "")
-            pause.target = self
-            menu.addItem(pause)
-        }
-        let more = NSMenuItem(title: "More ways to read", action: nil, keyEquivalent: "")
-        let moreMenu = NSMenu()
-        for action: ReadAction in [.section, .fromHere, .visible, .window] {
-            add(moreMenu, action.title, action)
-        }
-        more.submenu = moreMenu
-        menu.addItem(more)
-        if !reader.history.isEmpty {
-            let recent = NSMenuItem(title: "Recently read", action: nil, keyEquivalent: "")
-            let sub = NSMenu()
-            for (i, text) in reader.history.prefix(10).enumerated() {
-                let title = text.replacingOccurrences(of: "\n", with: " ").prefix(60)
-                let item = NSMenuItem(title: String(title) + (text.count > 60 ? "…" : ""), action: #selector(readHistory(_:)), keyEquivalent: "")
-                item.target = self
-                item.tag = i
-                sub.addItem(item)
-            }
-            recent.submenu = sub
-            menu.addItem(recent)
-        }
-        if !announcer.history.isEmpty {
-            let recent = NSMenuItem(title: "Recent notifications", action: nil, keyEquivalent: "")
-            let sub = NSMenu()
-            for note in announcer.history.prefix(10) {
-                let item = NSMenuItem(title: "\(note.app): \(note.who)", action: #selector(readNote(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = note.id
-                sub.addItem(item)
-            }
-            recent.submenu = sub
-            menu.addItem(recent)
-        }
-        menu.addItem(.separator())
-        let ins = NSMenuItem(title: "Insights…", action: #selector(openInsights), keyEquivalent: "")
-        ins.target = self
-        menu.addItem(ins)
-        let s = NSMenuItem(title: "Settings…", action: #selector(openSettingsMenu), keyEquivalent: ",")
-        s.target = self
-        menu.addItem(s)
-        menu.addItem(withTitle: "Quit Earshot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
+
+    private func summarizeReply(_ reply: ReplySummary.Reply, pid: pid_t) {
+        reader.stop()
+        summaryPill.show(pid: pid, phase: .working,
+                         summarize: {}, readAll: { [weak self] in self?.readWholeReply(reply) })
+        Task {
+            let result = await replySummarizer.summarize(reply)
+            // "Read all" or the close button while it was being written: drop it.
+            guard summaryPill.isShown else { return }
+            guard let result else {
+                reader.flash("The summary didn't check out — reading the whole reply")
+                readWholeReply(reply)
+                return
+            }
+            summaryPill.set(.summary)
+            reader.read("In short. " + result.text, source: "reply summary", onFinish: { [weak self] in
+                // Leave "Read all" up for a few seconds after the summary.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                    if self?.reader.isActive == false { self?.summaryPill.hide() }
+                }
+            }, onInterrupt: { [weak self] in self?.summaryPill.hide() })
+        }
+    }
+
+    private func readWholeReply(_ reply: ReplySummary.Reply) {
+        summaryPill.hide()
+        let text = TextPrep.clean(SessionTranscript.speakable(reply.text), options: settings.textOptions)
+        listeningQueue.noteUserRead(text)
+        reader.read(text, source: "whole reply")
+    }
+
 
     private func add(_ menu: NSMenu, _ title: String, _ action: ReadAction) {
         let item = NSMenuItem(title: title, action: #selector(menuAction(_:)), keyEquivalent: "")
@@ -782,6 +761,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 sessionWatcher = watcher
                 watcher.start()
+            case "--summary-test":
+                // Finds the reply containing the text, summarizes it, logs the
+                // summary and a picture of the pill. Nothing is spoken; then quits.
+                Task {
+                    guard let reply = await ReplySummarizer.findReply(containing: value) else {
+                        Log.write("summary-test: no reply contains that text"); exit(1)
+                    }
+                    Log.write("summary-test: found a \(reply.text.count)-char reply")
+                    let result = await self.replySummarizer.summarize(reply)
+                    Log.write("summary-test: \(result.map { "by \($0.by): \($0.text)" } ?? "no summary")")
+                    if let pid = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == Self.claudeBundleID })?.processIdentifier {
+                        for phase in [SummaryPill.Phase.offer, .working, .summary] {
+                            self.summaryPill.show(pid: pid, phase: phase, summarize: {}, readAll: {})
+                            try? await Task.sleep(nanoseconds: 300_000_000)
+                            Log.write("summary-test: pill \(phase) " + self.summaryPill.snapshot(to: URL(fileURLWithPath: NSHomeDirectory() + "/Library/Logs/Earshot/pill-\(phase).png")))
+                        }
+                        self.summaryPill.hide()
+                    }
+                    exit(0)
+                }
             case "--call-test":
                 // As if in a meeting: things that start on their own stay silent, a
                 // tap asks first, and "Read anyway" goes on. Nothing plays: there's

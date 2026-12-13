@@ -126,6 +126,8 @@ final class Settings: ObservableObject {
     @Published var knownApps: [String] { didSet { save("knownApps", knownApps) } }
     @Published var readShortInFull: Bool { didSet { save("readShortInFull", readShortInFull) } }
     @Published var summarizeLong: Bool { didSet { save("summarizeLong", summarizeLong) } }
+    /// Offer a Haiku summary (the Summarize pill) when you tap a long Claude reply.
+    @Published var summarizeReplies: Bool { didSet { save("summarizeReplies", summarizeReplies) } }
     @Published var tapAnswersPrompt: Bool { didSet { save("tapAnswersPrompt", tapAnswersPrompt) } }
     @Published var interruptReading: Bool { didSet { save("interruptReading", interruptReading) } }
     @Published var quietHours: Bool { didSet { save("quietHours", quietHours) } }
@@ -250,6 +252,7 @@ final class Settings: ObservableObject {
         knownApps = d.stringArray(forKey: "knownApps") ?? []
         readShortInFull = d.object(forKey: "readShortInFull") as? Bool ?? true
         summarizeLong = d.object(forKey: "summarizeLong") as? Bool ?? true
+        summarizeReplies = d.object(forKey: "summarizeReplies") as? Bool ?? true
         tapAnswersPrompt = d.object(forKey: "tapAnswersPrompt") as? Bool ?? true
         interruptReading = d.object(forKey: "interruptReading") as? Bool ?? true
         quietHours = d.object(forKey: "quietHours") as? Bool ?? false
