@@ -967,11 +967,28 @@ private struct HighlightTab: View {
             Section {
                 Toggle("Scroll the page as it reads", isOn: $settings.autoScroll)
                 Group {
-                    Stepper(value: $settings.autoScrollTrigger, in: 1...10) {
-                        LabeledContent("Start scrolling when the line is", value: "\(settings.autoScrollTrigger) line\(settings.autoScrollTrigger == 1 ? "" : "s") from the bottom")
+                    Picker("How to follow", selection: $settings.followStyle) {
+                        Text("Keep the spoken line in place").tag("centre")
+                        Text("Turn the page near the bottom").tag("pages")
                     }
-                    Stepper(value: $settings.autoScrollLines, in: 1...15) {
-                        LabeledContent("Each scroll moves the page", value: "\(settings.autoScrollLines) line\(settings.autoScrollLines == 1 ? "" : "s")")
+                    if settings.followStyle == "centre" {
+                        Picker("Keep the line", selection: $settings.followCentre) {
+                            Text("A third down").tag(0.33)
+                            Text("Just above the middle").tag(0.4)
+                            Text("In the middle").tag(0.5)
+                        }
+                    } else {
+                        Stepper(value: $settings.autoScrollTrigger, in: 1...10) {
+                            LabeledContent("Start scrolling when the line is", value: "\(settings.autoScrollTrigger) line\(settings.autoScrollTrigger == 1 ? "" : "s") from the bottom")
+                        }
+                        Stepper(value: $settings.autoScrollLines, in: 1...15) {
+                            LabeledContent("Each scroll moves the page", value: "\(settings.autoScrollLines) line\(settings.autoScrollLines == 1 ? "" : "s")")
+                        }
+                        Picker("When bringing the line back, put it", selection: $settings.autoScrollReturn) {
+                            Text("Near the top (20%)").tag(0.2)
+                            Text("A third down").tag(0.33)
+                            Text("In the middle").tag(0.5)
+                        }
                     }
                     LabeledContent("Glide time") {
                         HStack {
@@ -986,12 +1003,7 @@ private struct HighlightTab: View {
                         Text("Quick start, slow stop").tag("out")
                         Text("Steady").tag("steady")
                     }
-                    Picker("When bringing the line back, put it", selection: $settings.autoScrollReturn) {
-                        Text("Near the top (20%)").tag(0.2)
-                        Text("A third down").tag(0.33)
-                        Text("In the middle").tag(0.5)
-                    }
-                    Toggle("Jump the page if the pointer isn't over it", isOn: $settings.autoScrollJumpOffPointer)
+                    Toggle("Jump the page if it can't glide", isOn: $settings.autoScrollJumpOffPointer)
                 }
                 .disabled(!settings.autoScroll)
                 Picker("After you scroll yourself, wait", selection: $settings.autoScrollPause) {
@@ -1001,7 +1013,7 @@ private struct HighlightTab: View {
             } header: {
                 Text("Follow along")
             } footer: {
-                Text("Read down the window as usual; when the spoken line reaches the set number of lines from the bottom, the page glides up by the set number of lines and the highlight moves with it. Smooth glides need the pointer resting over the page; with it elsewhere, the page can jump once the line leaves the window. Scroll or page yourself and it leaves the page alone; once you stop for the time above, it glides back to the spoken line.")
+                Text("“Keep the spoken line in place” works like a teleprompter: the line being read stays at the same height and the page eases up one line at a time as the voice moves on. The pointer can be anywhere. Scroll or page yourself and it leaves the page alone; once you stop for the time above, it glides back to the spoken line.")
                     .font(.caption)
             }
             .disabled(!settings.highlightWords)

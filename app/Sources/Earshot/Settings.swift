@@ -90,6 +90,10 @@ final class Settings: ObservableObject {
     @Published var tapReadsSelection: Bool { didSet { save("tapReadsSelection", tapReadsSelection) } }
     @Published var pronunciations: [Pronunciation] { didSet { saveJSON("pronunciations", pronunciations) } }
     /// Pause reading (and hold notifications) while another app uses a microphone.
+    /// "centre" keeps the spoken line at one height (a teleprompter); "pages" turns a few lines near the bottom.
+    @Published var followStyle: String { didSet { save("followStyle", followStyle) } }
+    /// Where "centre" keeps the line, as a fraction down the visible page.
+    @Published var followCentre: Double { didSet { save("followCentre", followCentre) } }
     @Published var pauseForCalls: Bool { didSet { save("pauseForCalls", pauseForCalls) } }
 
     // Output and media
@@ -224,6 +228,8 @@ final class Settings: ObservableObject {
         tapReadsSelection = d.object(forKey: "tapReadsSelection") as? Bool ?? true
         pronunciations = Self.loadJSON("pronunciations", from: d) ?? []
         pauseForCalls = d.object(forKey: "pauseForCalls") as? Bool ?? true
+        followStyle = d.string(forKey: "followStyle") ?? "centre"
+        followCentre = d.object(forKey: "followCentre") as? Double ?? 0.4
         showHUD = d.object(forKey: "showHUD") as? Bool ?? true
         outputPolicy = OutputPolicy(rawValue: d.string(forKey: "outputPolicy") ?? "") ?? .headphonesOnly
         allowedDeviceUIDs = d.stringArray(forKey: "allowedDeviceUIDs") ?? []

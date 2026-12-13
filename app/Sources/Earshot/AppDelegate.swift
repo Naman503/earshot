@@ -959,6 +959,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         DispatchQueue.main.async { window.close() }
                     }
                 }
+            case "--follow-own":
+                // A long page in Earshot's own window, read muted with the highlight:
+                // checks the page follows the voice with the pointer anywhere. Logs
+                // how far the page scrolled and where the spoken word sat.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    // Away from the pointer: the page must follow with the pointer elsewhere.
+                    let m = NSEvent.mouseLocation, sf = NSScreen.main?.frame ?? .zero
+                    let x = m.x < sf.midX ? sf.maxX - 740 : 40
+                    let w = NSWindow(contentRect: NSRect(x: x, y: m.y < sf.midY ? sf.maxY - 520 : 80, width: 700, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+                    w.title = "Earshot follow test"
+                    let web = WKWebView(frame: w.contentView!.bounds)
+                    web.autoresizingMask = [.width, .height]
+                    w.contentView?.addSubview(web)
+                    let page = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                        .appendingPathComponent("../../Tests/pages/long.html").standardized
+                    web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
+                    w.orderFrontRegardless()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                        let me = ProcessInfo.processInfo.processIdentifier
+                        self.grabber.enableWebAccessibility(pid: me)
+                        DispatchQueue.global().async {
+                            var hit: AXUIElement?
+                            for _ in 0..<6 where hit == nil { hit = self.grabber.findText(inApp: "pid:\(me)", needle: "Paragraph 1."); if hit == nil { sleep(1) } }
+                            guard let el = hit, let g = self.grabber.grabForTest(el), let gl = g.locator else {
+                                Log.write("follow-own: no page text"); DispatchQueue.main.async { w.close() }; return
+                            }
+                            DispatchQueue.main.async {
+                                Log.write("follow-own: pointer over the page: \(NSMouseInRect(NSEvent.mouseLocation, w.frame, false))")
+                                self.reader.testMuted = true
+                                self.reader.read(g.text + "\n" + (g.after ?? ""), source: "muted test", quiet: true, locator: gl)
+                                for t in stride(from: 4.0, through: 24.0, by: 4.0) {
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + t) {
+                                        web.evaluateJavaScript("Math.round(window.scrollY)") { y, _ in
+                                            Log.write("follow-own: at \(Int(t)) s the page is scrolled \(y ?? "?") px")
+                                        }
+                                    }
+                                }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 25) {
+                                    self.reader.stop()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { w.close() }
+                                }
+                            }
+                        }
+                    }
+                }
             case "--late-voice":
                 // With --read-muted: the voice arrives this many ms late each time.
                 reader.debugVoiceDelay = (Double(value) ?? 0) / 1000

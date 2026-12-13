@@ -55,7 +55,7 @@ Earshot is one app for all of it: point at any paragraph, tap the trackpad, and 
 |---|---|
 | **Point and tap** | A four-finger tap reads the paragraph under the pointer; double-tap reads from there to the end. Tap a selection to read just the selection. Works in every app — Safari, Chrome, Brave, Arc, Edge, Mail, PDFs, Electron apps — with OCR as the fallback for images. |
 | **Natural and fast** | Kokoro-82M runs locally on Apple Silicon (~12× real time, first words in ~0.3 s). Speech is generated at its natural pace and time-stretched with WSOLA, so words stay crisp at 2–3×. 28 English voices plus Hindi voices for Devanagari text, chosen per paragraph automatically. |
-| **Follow along** | The spoken word is highlighted on the page and the page auto-scrolls like a teleprompter — trigger line, glide distance and easing are all configurable. Click any word to jump the voice there. |
+| **Follow along** | The spoken word is highlighted on the page and the page eases up one line at a time like a teleprompter, keeping the spoken line at the same height (or turns pages, if you prefer). Click any word to jump the voice there. |
 | **Headphones only** | Never speaks on the Mac speakers unless you allow it. With no headphones in, a tap offers "Read anyway", which uses the speakers for that one reading only; every tap asks again. Pauses when headphones disconnect, resumes when they're back. |
 | **Notification announcer** | "WhatsApp. Rahul. Read it?" — answer with a four-finger tap or ⌃⌥N. Long messages are summarized on-device first. Playing media can duck or pause while a notification is read. |
 | **Media aware** | Other audio (videos, Spotify) ducks while Earshot speaks and fades back after — or pauses outright, your choice. |
@@ -135,7 +135,7 @@ Every shortcut and gesture below is rebindable in Settings.
 
 **Speech that keeps up.** The Kokoro engine generates at the voice's natural pace and the app time-stretches it with WSOLA, which preserves consonants that pitch-correcting players smear. In a Whisper transcription test at 2×, mishearing dropped from 21% of words to 8% versus naive speed-up. Sentences are synthesized a few ahead at every speed mode you use, so speed switches are instant and seamless.
 
-**Follow along.** Per-word timings from the engine drive a highlight drawn over the page. When the spoken line nears the bottom, the page glides up like a teleprompter — trigger line, glide distance, easing and behavior when you've scrolled away are all in Settings. The highlight rides your manual scrolling too, and clicking any word jumps the voice there. OCR readings get a highlight as well.
+**Follow along.** Per-word timings from the engine drive a highlight drawn over the page. The spoken line stays at one height (just above the middle by default) while the page eases up a line at a time in short, soft glides; scroll yourself and it waits, then glides back. Where it sits, glide time, easing, and an older page-turn style are in Settings. The highlight rides your manual scrolling too, and clicking any word jumps the voice there. OCR readings get a highlight as well.
 
 **Notifications.** Banners are announced by app and sender, with per-app rules and quiet hours: read in full, summarize first, announce only, or stay silent. Answer "Read it?" with a four-finger tap or ⌃⌥N; Earshot never uses the microphone. A playing video can keep playing, duck, or pause while the notification is read.
 
