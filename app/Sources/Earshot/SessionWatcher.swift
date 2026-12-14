@@ -70,15 +70,32 @@ final class SessionWatcher {
         var latest: Finished?
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
         let cutoff = Date().addingTimeInterval(-12 * 3600)
-        for dir in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
-            for file in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)) ?? [] where file.pathExtension == "jsonl" {
+        for listed in candidates(root, cutoff: cutoff) {
+            // A fresh URL each time: a URL keeps the size and date it read first.
+            let file = URL(fileURLWithPath: listed.path)
+            let dir = file.deletingLastPathComponent()
+            do {
                 guard let v = try? file.resourceValues(forKeys: Set(keys)), let modified = v.contentModificationDate, let size = v.fileSize,
                       modified > cutoff else { continue }
                 let path = file.path
                 let old = seen[path]
                 if let old, old.size == size, old.modified == modified { continue }
-                guard let tail = Self.tail(of: file, bytes: 400_000) else { continue }
-                let parsed = SessionTranscript.parse(tail: tail.text, partial: tail.partial)
+                // A file seen before only needs its newest part (the latest
+                // turn); the full 400 KB only when that isn't enough.
+                guard var tail = Self.tail(of: file, bytes: old == nil ? 400_000 : 48_000) else { continue }
+                var parsed = SessionTranscript.parse(tail: tail.text, partial: tail.partial)
+                // A turn that just finished: read further back too, to see who
+                // started it (you, or the session's own background work).
+                let newFinish: Bool = {
+                    guard case .finished(let id, _) = parsed.state else { return false }
+                    if case .finished(let oldID, _) = old?.state { return oldID != id }
+                    return true
+                }()
+                if old != nil, newFinish || parsed.state == .unknown || parsed.state == .working && !tail.text.contains("\"type\":\"user\""),
+                   let full = Self.tail(of: file, bytes: 400_000) {
+                    tail = full
+                    parsed = SessionTranscript.parse(tail: tail.text, partial: tail.partial)
+                }
                 let title = parsed.title ?? old?.title ?? dir.lastPathComponent
                 var state = parsed.state
                 if state == .unknown { state = old?.state ?? .unknown }
@@ -109,6 +126,29 @@ final class SessionWatcher {
         }
         baselined = true
         return (finished.sorted { $0.at < $1.at }, resumed, latest)
+    }
+
+    // Only touched on `work`: each folder's listing, kept until the folder changes.
+    nonisolated(unsafe) private var listings: [String: (modified: Date, files: [URL], at: Date)] = [:]
+
+    /// Transcript files worth a look: a folder is listed again only when it
+    /// changed (a new session) or every minute; of its files only those
+    /// written in the last 12 hours count. (There are hundreds of old ones.)
+    private nonisolated func candidates(_ root: URL, cutoff: Date) -> [URL] {
+        let fm = FileManager.default
+        var out: [URL] = []
+        for dir in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            let modified = (try? dir.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if let l = listings[dir.path], l.modified == modified, Date().timeIntervalSince(l.at) < 60 {
+                out += l.files
+                continue
+            }
+            let files = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+                .filter { $0.pathExtension == "jsonl" && ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) > cutoff }
+            listings[dir.path] = (modified, files, Date())
+            out += files
+        }
+        return out
     }
 
     /// The reply ends by asking you something.

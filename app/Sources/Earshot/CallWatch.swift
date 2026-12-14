@@ -1,7 +1,9 @@
+import CoreAudio
 import Foundation
 
 /// Knows, at any moment, whether you're in a call or meeting (another app has
-/// a microphone open). Checked every two seconds off the main thread, so
+/// a microphone open). Checked when CoreAudio says a mic started or stopped
+/// (and every 15 s as a net), off the main thread, so
 /// every place that might make a sound can ask instantly, before it does.
 @MainActor
 final class CallWatch {
@@ -17,15 +19,65 @@ final class CallWatch {
     func start() {
         guard timer == nil else { return }
         check()
-        let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+        // CoreAudio says when any microphone starts or stops being used; only
+        // then is the (slower) per-app check run. A slow poll stays as a net.
+        listenToMicrophones()
+        let t = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.check() }
         }
-        t.tolerance = 0.5
+        t.tolerance = 3
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
 
+    private var listening: [AudioObjectID] = []
+    private let listenQueue = DispatchQueue(label: "earshot.callwatch")
+    private lazy var micChanged: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+        DispatchQueue.main.async { MainActor.assumeIsolated { self?.check() } }
+    }
+    private lazy var devicesChanged: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+        DispatchQueue.main.async { MainActor.assumeIsolated { self?.listenToMicrophones(); self?.check() } }
+    }
+    private var watchingDeviceList = false
+
+    private func listenToMicrophones() {
+        var running = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        for id in listening { AudioObjectRemovePropertyListenerBlock(id, &running, listenQueue, micChanged) }
+        listening = []
+        if !watchingDeviceList {
+            var list = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
+                                                  mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            watchingDeviceList = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &list, listenQueue, devicesChanged) == noErr
+        }
+        for id in CoreAudioQuery.array(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices, of: AudioObjectID.self)
+            where Self.hasInput(id) {
+            if AudioObjectAddPropertyListenerBlock(id, &running, listenQueue, micChanged) == noErr { listening.append(id) }
+        }
+    }
+
+    private static func hasInput(_ id: AudioObjectID) -> Bool {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        return AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr && size > 0
+    }
+
+    private var lastCheck = Date.distantPast
+    private var checkQueued = false
+
     private func check() {
+        // Microphone events can come in bursts: at most one check a second.
+        let wait = 1 - Date().timeIntervalSince(lastCheck)
+        if wait > 0 {
+            guard !checkQueued else { return }
+            checkQueued = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                MainActor.assumeIsolated { self?.checkQueued = false; self?.check() }
+            }
+            return
+        }
+        lastCheck = Date()
         guard !checking else { return }
         checking = true
         DispatchQueue.global(qos: .utility).async {

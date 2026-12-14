@@ -445,16 +445,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               app.bundleIdentifier == Self.claudeBundleID else { return }
         let pid = app.processIdentifier
         Task {
-            guard let reply = await ReplySummarizer.findReply(containing: snippet) else {
-                Log.write("reply summary: no transcript reply contains the tapped text")
+            if let reply = await ReplySummarizer.findReply(containing: snippet) {
+                offer(reply, pid: pid, from: "transcript")
                 return
             }
-            guard reply.text.count >= ReplySummary.minChars, reader.isActive else { return }
-            Log.write("reply summary: offered for a \(reply.text.count)-char reply")
-            summaryPill.show(pid: pid, phase: .offer,
-                             summarize: { [weak self] in self?.summarizeReply(reply, pid: pid) },
-                             readAll: { [weak self] in self?.readWholeReply(reply) })
+            // A regular Claude chat (not Claude Code) keeps no file on this Mac:
+            // take the chat's latest reply from the window, if that's what was tapped.
+            pageWatcher.latestReply(pid: pid) { [weak self] chat in
+                guard let self else { return }
+                guard let final = chat?.final, ReplySummary.reply(containing: snippet, in: [ReplySummary.Reply(id: "", text: final)]) != nil else {
+                    Log.write("reply summary: the tapped text isn't in a session file or the chat's latest reply")
+                    return
+                }
+                self.offer(ReplySummary.Reply(id: "window-\(final.hashValue)", text: final), pid: pid, from: "window")
+            }
         }
+    }
+
+    private func offer(_ reply: ReplySummary.Reply, pid: pid_t, from source: String) {
+        guard reply.text.count >= ReplySummary.minChars, reader.isActive else { return }
+        Log.write("reply summary: offered for a \(reply.text.count)-char reply (from the \(source))")
+        summaryPill.show(pid: pid, phase: .offer,
+                         summarize: { [weak self] in self?.summarizeReply(reply, pid: pid) },
+                         readAll: { [weak self] in self?.readWholeReply(reply) })
     }
 
     private func summarizeReply(_ reply: ReplySummary.Reply, pid: pid_t) {
@@ -505,8 +518,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A Claude session finished a turn: queue its reply and give the cue.
     /// Nothing more is read unless you ask.
     private func sessionFinished(_ f: SessionWatcher.Finished) {
-        guard !Self.isSecondCopy else { return }  // test copies stay silent and out of sight
         Log.write("sessions: “\(f.title.prefix(50))” finished (\(f.text.count) chars)")
+        guard !Self.isSecondCopy else { return }  // test copies stay silent and out of sight
         if settings.queueReplies { listeningQueue.add(f) }
         guard settings.sessionDoneCue != "off" else { return }
         // In a call or meeting: no card, no sound. One quiet card when it ends.
