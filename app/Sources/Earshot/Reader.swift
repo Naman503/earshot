@@ -9,7 +9,20 @@ import Foundation
 final class Reader: ObservableObject {
     enum State: Equatable { case idle, preparing, speaking, paused }
 
-    @Published private(set) var state: State = .idle
+    @Published private(set) var state: State = .idle {
+        didSet { holdPriority(state == .preparing || state == .speaking) }
+    }
+    /// While reading: no App Nap, and timers and audio work run on time.
+    private var priorityActivity: NSObjectProtocol?
+
+    private func holdPriority(_ on: Bool) {
+        if on, priorityActivity == nil {
+            priorityActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Reading aloud")
+        } else if !on, let a = priorityActivity {
+            ProcessInfo.processInfo.endActivity(a)
+            priorityActivity = nil
+        }
+    }
     @Published private(set) var currentText = ""
     @Published private(set) var position = 0
     @Published private(set) var total = 0
@@ -75,7 +88,11 @@ final class Reader: ObservableObject {
     var onInCall: ((@escaping () -> Void) -> Void)?
     /// Runs when this reading is cut short (Esc, a new tap, headphones gone).
     private var onInterrupt: (() -> Void)?
-    private let lookahead = 4
+    /// Sentences made ahead of the voice. 4 normally; 8 for a while after the
+    /// voice fell behind (the Mac is busy), so a slow spell doesn't leave a gap.
+    private var lookahead = 4
+    private var deepAheadUntil = Date.distantPast
+    private var firstChunk = 0
     /// Each chunk made at every speed mode (normal / boost / slow), so a
     /// switch between them is an instant cut, not a wait for new audio.
     private struct Version { let buffer: AVAudioPCMBuffer; let words: [SpokenWord]; let timings: [SpokenWord] }
@@ -256,6 +273,8 @@ final class Reader: ObservableObject {
                 Log.write("read: carrying on from sentence \(place + 1) of \(parts.count) (stopped there earlier)")
             }
         }
+        lookahead = Date() < deepAheadUntil ? 8 : 4
+        firstChunk = startAt
         let started = start(parts, at: startAt, quiet: quiet, onFinish: onFinish)
         if started {
             if !testMuted { insights?.begin(source: source, parts: parts, startAt: startAt) }
@@ -925,6 +944,15 @@ final class Reader: ObservableObject {
                 if gap > lead {
                     Log.write("highlight: the voice was \(Int(Double(gap) / now.sampleRate * 1000)) ms late; word timing moved along with it")
                     scheduledFrames = now.sampleTime - lead
+                    // Mid-reading: the Mac is busy. Make more ahead for the next half hour.
+                    if i > firstChunk {
+                        deepAheadUntil = Date().addingTimeInterval(30 * 60)
+                        if lookahead < 8 {
+                            lookahead = 8
+                            Log.write("read: the Mac is busy; making 8 sentences ahead for the next 30 minutes")
+                            fill()
+                        }
+                    }
                 }
             }
             scheduled.append(i)

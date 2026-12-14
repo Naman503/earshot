@@ -93,6 +93,8 @@ final class KokoroEngine: ObservableObject {
         }
         status = .starting
         let p = Process()
+        // Live, user-facing work: the voice keeps up while the Mac is busy.
+        p.qualityOfService = .userInteractive
         p.executableURL = python
         p.arguments = [script.path]
         p.currentDirectoryURL = dir

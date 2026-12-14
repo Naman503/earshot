@@ -96,7 +96,23 @@ def list_voices(model_path):
     return sorted(n for n in set(names) if n[:1] in ("a", "b"))
 
 
+def top_priority():
+    """Ask macOS to treat this thread as live, user-facing work: it then gets
+    the fast cores ahead of background jobs, so speech keeps up while the Mac
+    is busy. (No special rights needed; it can't go above normal apps.)"""
+    if sys.platform != "darwin":
+        return
+    try:
+        import ctypes
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        QOS_CLASS_USER_INTERACTIVE = 0x21
+        libc.pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
+    except Exception:
+        traceback.print_exc()
+
+
 def main():
+    top_priority()
     import numpy as np
     from huggingface_hub import snapshot_download
     from mlx_audio.tts.utils import load_model
