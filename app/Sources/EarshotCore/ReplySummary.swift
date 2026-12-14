@@ -13,28 +13,45 @@ public enum ReplySummary {
         public init(id: String, text: String) { self.id = id; self.text = text }
     }
 
-    /// Every finished reply (the last message of a turn) in a transcript tail.
+    /// Every Claude message with text in a transcript piece: the final reply
+    /// of each turn and the notes written between tool calls (the window shows
+    /// both). One message's blocks are spread over several lines with one id.
     public static func replies(inTail tail: String, partial: Bool = false) -> [Reply] {
         var out: [Reply] = []
+        var seen = Set<String>()
         var currentID: String?
         var current: [String] = []
+        func flush() {
+            if let id = currentID, !current.isEmpty, seen.insert(id).inserted {
+                out.append(Reply(id: id, text: current.joined(separator: "\n\n")))
+            }
+        }
         var lines = tail.split(separator: "\n", omittingEmptySubsequences: true)
         if partial, !lines.isEmpty { lines.removeFirst() }
         for line in lines {
-            guard line.contains("\"assistant\""), let data = line.data(using: .utf8),
+            guard line.contains("\"assistant\""), line.contains("\"text\""), let data = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   obj["type"] as? String == "assistant", obj["isSidechain"] as? Bool != true,
                   let message = obj["message"] as? [String: Any] else { continue }
             let id = message["id"] as? String ?? obj["uuid"] as? String ?? ""
-            if id != currentID { currentID = id; current = [] }
+            if id != currentID { flush(); currentID = id; current = [] }
             for block in message["content"] as? [[String: Any]] ?? [] where block["type"] as? String == "text" {
                 if let t = block["text"] as? String, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { current.append(t) }
             }
-            if message["stop_reason"] as? String == "end_turn", !current.isEmpty {
-                out.append(Reply(id: id, text: current.joined(separator: "\n\n")))
-            }
         }
+        flush()
         return out
+    }
+
+    /// A run of plain words from the tapped text that is written the same way
+    /// in the transcript's JSON (no quotes, dashes or other escaped marks), to
+    /// find an older reply deep in a big file without parsing all of it.
+    public static func searchKey(_ snippet: String) -> String? {
+        let runs = snippet.components(separatedBy: CharacterSet.letters.union(.decimalDigits).union(CharacterSet(charactersIn: " ")).inverted)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { $0.count >= 18 }
+        guard let best = runs.max(by: { $0.count < $1.count }) else { return nil }
+        return String(best.prefix(60))
     }
 
     /// Letters and digits only, lowercased: markdown, spacing and quotes differ

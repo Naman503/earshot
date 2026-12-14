@@ -46,8 +46,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// each other and hung coreaudiod for the whole Mac.
     static let isSecondCopy = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").count > 1
 
+    /// Keeps macOS from napping Earshot between readings: a napped menu bar
+    /// app answers taps, keys and notifications seconds late (the log showed
+    /// the main loop held up 0.3–13 s while nothing was being read).
+    private var napGuard: NSObjectProtocol?
+
     func applicationDidFinishLaunching(_ note: Notification) {
         Self.shared = self
+        napGuard = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                         reason: "Answer taps, keys and notifications at once")
         reader = Reader(settings: settings, audio: audio, kokoro: kokoro)
         insights = InsightsStore(saving: !Self.isSecondCopy)
         reader.insights = insights
@@ -761,6 +768,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 sessionWatcher = watcher
                 watcher.start()
+            case "--find-reply-test":
+                // Which reply the tapped text belongs to, and how long finding it took.
+                Task {
+                    let t0 = Date()
+                    let reply = await ReplySummarizer.findReply(containing: value)
+                    Log.write("find-reply-test: \(reply.map { "\($0.text.count) chars, starts “\($0.text.prefix(50))”" } ?? "not found") in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+                    exit(0)
+                }
             case "--summary-test":
                 // Finds the reply containing the text, summarizes it, logs the
                 // summary and a picture of the pill. Nothing is spoken; then quits.

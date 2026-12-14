@@ -13,7 +13,7 @@ final class ReplySummaryTests: XCTestCase {
                     line("b", "**Fixed** the flicker in Wingbar 0.2.12.\n\nThe cause was the order of two macOS messages when you switch apps.", end: true),
                     line("c", "Something else entirely, about Earshot and its summaries of replies.", end: true)].joined(separator: "\n")
         let replies = ReplySummary.replies(inTail: tail)
-        XCTAssertEqual(replies.map(\.id), ["b", "c"])
+        XCTAssertEqual(replies.map(\.id), ["a", "b", "c"]) // notes between tool calls count too
         // As the window shows it: no markdown, different spacing.
         let hit = ReplySummary.reply(containing: "The cause was the order of two macOS messages when you switch apps.", in: replies)
         XCTAssertEqual(hit?.id, "b")

@@ -29,15 +29,35 @@ final class ReplySummarizer {
                     if let m = try? f.resourceValues(forKeys: Set(keys)).contentModificationDate, m > cutoff { files.append((f, m)) }
                 }
             }
-            for (file, _) in files.sorted(by: { $0.1 > $1.1 }) {
+            let sorted = files.sorted(by: { $0.1 > $1.1 }).map(\.0)
+            // Plain words from the tapped text, as they're written in the raw file:
+            // files without them are skipped unread.
+            let needle = ReplySummary.searchKey(snippet).flatMap { $0.data(using: .utf8) }
+            // Recent replies: the end of each file, parsed.
+            for file in sorted {
                 guard let h = try? FileHandle(forReadingFrom: file) else { continue }
                 defer { try? h.close() }
                 guard let end = try? h.seekToEnd() else { continue }
-                let start = end > 4_000_000 ? end - 4_000_000 : 0
+                let start = end > 2_000_000 ? end - 2_000_000 : 0
                 try? h.seek(toOffset: start)
                 guard let data = try? h.readToEnd() else { continue }
+                if let needle, data.range(of: needle) == nil { continue }
                 let replies = ReplySummary.replies(inTail: String(decoding: data, as: UTF8.self), partial: start > 0)
                 if let hit = ReplySummary.reply(containing: snippet, in: replies) { return hit }
+            }
+            // An older reply further up: find its words in the raw file (fast,
+            // no parsing), then read just the part around them.
+            guard let needle else { return nil }
+            for file in sorted {
+                guard let data = try? Data(contentsOf: file, options: .alwaysMapped) else { continue }
+                var upper = data.endIndex
+                for _ in 0..<3 {
+                    guard let r = data.range(of: needle, options: .backwards, in: data.startIndex..<upper) else { break }
+                    let lo = max(data.startIndex, r.lowerBound - 1_500_000), hi = min(data.endIndex, r.upperBound + 1_500_000)
+                    let replies = ReplySummary.replies(inTail: String(decoding: data[lo..<hi], as: UTF8.self), partial: lo > data.startIndex)
+                    if let hit = ReplySummary.reply(containing: snippet, in: replies) { return hit }
+                    upper = r.lowerBound
+                }
             }
             return nil
         }.value
