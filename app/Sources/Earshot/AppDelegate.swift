@@ -130,6 +130,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                               play: { [weak self] in self?.listeningQueue.playOrSkip() })
 
         kokoro.start()
+        // Offer the "Earshot Phone" input for RustDesk (retried when reading starts, if
+        // Earshot has no audio process yet).
+        if !Self.isSecondCopy { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { PhoneMode.ensureDevice() } }
         HotKeys.onAction = { [weak self] action in
             guard let self else { return }
             if [.smartRead, .paragraph, .sentence, .fromHere, .section, .visible, .selection, .window, .clipboard, .readAgain, .summarize].contains(action) {
@@ -271,6 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ note: Notification) {
+        PhoneMode.teardown()
         reader.stop()
         kokoro.stop()
     }

@@ -1,12 +1,21 @@
 import AppKit
+import CoreAudio
 import Darwin
 import Foundation
 
-/// Phone mode: while a phone is connected to this Mac through RustDesk, Earshot speaks
-/// only into the BlackHole virtual device, which RustDesk sends to the phone. The Mac
-/// itself stays silent, and RustDesk's audio capture doesn't count as a call.
+/// Phone mode, with nothing installed: Earshot taps its own sound (a macOS audio tap) and
+/// offers it as an input device named "Earshot Phone". RustDesk, set to that input, sends
+/// it to a connected phone. The tap mutes Earshot on the Mac while something reads it, so
+/// while the phone listens Earshot is heard on the phone only. RustDesk capturing sound
+/// doesn't count as a call.
 enum PhoneMode {
     static let rustDeskBundle = "com.carriez.rustdesk"
+    static let deviceName = "Earshot Phone"
+    static let deviceUID = "dev.naman.earshot.phone"
+
+    nonisolated(unsafe) private static var tapID = AudioObjectID(kAudioObjectUnknown)
+    nonisolated(unsafe) private static var aggregateID = AudioObjectID(kAudioObjectUnknown)
+    nonisolated(unsafe) private static var lastFailure = ""
 
     /// A RustDesk session is open: RustDesk runs its connection manager (`--cm`) only
     /// while someone is connected.
@@ -16,9 +25,68 @@ enum PhoneMode {
             .contains { arguments(of: $0.processIdentifier).contains("--cm") }
     }
 
-    /// The virtual device RustDesk captures and sends to the phone.
-    static func phoneDevice(in devices: [OutputDevice]) -> OutputDevice? {
-        devices.first { $0.name.localizedCaseInsensitiveContains("BlackHole") }
+    /// The phone is listening right now: a RustDesk session is open and something
+    /// (RustDesk) is reading the Earshot Phone device, so the tap mutes the Mac.
+    static var phoneListening: Bool {
+        ensureDevice()
+        guard aggregateID != kAudioObjectUnknown, remoteSessionActive else { return false }
+        let running: UInt32 = CoreAudioQuery.get(aggregateID, kAudioDevicePropertyDeviceIsRunningSomewhere, 0) ?? 0
+        return running != 0
+    }
+
+    /// Creates the tap and the "Earshot Phone" device once (they last until Earshot quits).
+    static func ensureDevice() {
+        guard aggregateID == kAudioObjectUnknown else { return }
+        do { try build() } catch {
+            let why = "\(error)"
+            if why != lastFailure { Log.write("phone: no Earshot Phone device yet: \(why)"); lastFailure = why }
+            teardown()
+        }
+    }
+
+    struct Failure: Error, CustomStringConvertible { var description: String }
+
+    private static func build() throws {
+        var pid = ProcessInfo.processInfo.processIdentifier
+        var me = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, UInt32(MemoryLayout<pid_t>.size), &pid, &size, &me)
+        guard me != kAudioObjectUnknown else { throw Failure(description: "Earshot has no audio process yet") }
+
+        let tap = CATapDescription(stereoMixdownOfProcesses: [me])
+        tap.name = "Earshot Phone tap"
+        tap.isPrivate = false          // RustDesk, another app, reads it
+        tap.muteBehavior = .mutedWhenTapped
+        var status = AudioHardwareCreateProcessTap(tap, &tapID)
+        guard status == noErr else { throw Failure(description: "create tap failed (\(status))") }
+
+        let outputID = CoreAudioQuery.defaultOutputID
+        guard let outputUID = CoreAudioQuery.string(outputID, kAudioDevicePropertyDeviceUID) else {
+            throw Failure(description: "no output device")
+        }
+        let config: [String: Any] = [
+            kAudioAggregateDeviceNameKey: deviceName,
+            kAudioAggregateDeviceUIDKey: deviceUID,
+            kAudioAggregateDeviceMainSubDeviceKey: outputUID,
+            kAudioAggregateDeviceIsPrivateKey: false,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID]],
+            kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: tap.uuid.uuidString,
+                                               kAudioSubTapDriftCompensationKey: true]],
+        ]
+        status = AudioHardwareCreateAggregateDevice(config as CFDictionary, &aggregateID)
+        guard status == noErr else { throw Failure(description: "create device failed (\(status))") }
+        Log.write("phone: \(deviceName) device ready (RustDesk sends it to the phone)")
+    }
+
+    static func teardown() {
+        if aggregateID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregateID) }
+        if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
+        aggregateID = AudioObjectID(kAudioObjectUnknown)
+        tapID = AudioObjectID(kAudioObjectUnknown)
     }
 
     private static func arguments(of pid: pid_t) -> [String] {

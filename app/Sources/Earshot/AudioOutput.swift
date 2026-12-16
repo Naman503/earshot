@@ -156,11 +156,13 @@ final class AudioOutput: ObservableObject {
     /// other allowed device that is connected. Nil means stay quiet.
     func target(settings: Settings) -> OutputDevice? {
         refreshDevices()
-        // Phone connected through RustDesk: speak only to the phone (BlackHole), never the Mac.
-        if PhoneMode.remoteSessionActive, let phone = PhoneMode.phoneDevice(in: devices) {
-            if !lastWasPhone { Log.write("audio: phone connected, speaking to the phone only (\(phone.name))") }
+        // Phone listening through RustDesk: the Earshot Phone tap mutes the Mac and sends
+        // Earshot to the phone, so any real output will do (the Mac's own first).
+        if PhoneMode.phoneListening,
+           let out = devices.first(where: { $0.isBuiltIn }) ?? devices.first(where: { $0.transport != kAudioDeviceTransportTypeVirtual && $0.transport != kAudioDeviceTransportTypeAggregate }) {
+            if !lastWasPhone { Log.write("audio: phone listening, speaking to the phone only (Mac muted)") }
             lastWasPhone = true
-            return phone
+            return out
         }
         lastWasPhone = false
         if !debugNothingAllowed {
