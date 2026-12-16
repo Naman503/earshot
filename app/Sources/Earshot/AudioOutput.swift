@@ -156,6 +156,13 @@ final class AudioOutput: ObservableObject {
     /// other allowed device that is connected. Nil means stay quiet.
     func target(settings: Settings) -> OutputDevice? {
         refreshDevices()
+        // Phone connected through RustDesk: speak only to the phone (BlackHole), never the Mac.
+        if PhoneMode.remoteSessionActive, let phone = PhoneMode.phoneDevice(in: devices) {
+            if !lastWasPhone { Log.write("audio: phone connected, speaking to the phone only (\(phone.name))") }
+            lastWasPhone = true
+            return phone
+        }
+        lastWasPhone = false
         if !debugNothingAllowed {
             if let d = devices.first(where: { $0.id == defaultDeviceID }), isAllowed(d, settings: settings) { return d }
             if let d = devices.first(where: { isAllowed($0, settings: settings) && $0.transport != kAudioDeviceTransportTypeVirtual }) { return d }
@@ -166,6 +173,7 @@ final class AudioOutput: ObservableObject {
         return devices.first { $0.transport != kAudioDeviceTransportTypeVirtual }
     }
 
+    private var lastWasPhone = false
     /// Set by the reader while "Read anyway" holds for the tab in front.
     var speakersAllowed = false
     /// Test only: behave as if no allowed output were connected.

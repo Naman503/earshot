@@ -117,6 +117,8 @@ final class MediaControl {
                 let pid: pid_t = CoreAudioQuery.get(obj, kAudioProcessPropertyPID, pid_t(0)) ?? 0
                 guard input != 0, pid != me else { return false }
                 let bundle = CoreAudioQuery.string(obj, kAudioProcessPropertyBundleID) ?? ""
+                // RustDesk capturing sound for a connected phone isn't a call.
+                if bundle == PhoneMode.rustDeskBundle { return false }
                 // Siri, dictation and system services briefly open the mic; they aren't calls.
                 return !bundle.hasPrefix("com.apple.") || bundle == "com.apple.FaceTime"
             }
