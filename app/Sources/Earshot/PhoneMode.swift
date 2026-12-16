@@ -27,7 +27,12 @@ enum PhoneMode {
 
     /// The phone is listening right now: a RustDesk session is open and something
     /// (RustDesk) is reading the Earshot Phone device, so the tap mutes the Mac.
+    /// Off: macOS kills RustDesk (no audio-capture purpose string in its Info.plist) the
+    /// moment it reads this device. Kept until Earshot streams to the phone app itself.
+    static let enabled = false
+
     static var phoneListening: Bool {
+        guard enabled else { return false }
         ensureDevice()
         guard aggregateID != kAudioObjectUnknown, remoteSessionActive else { return false }
         let running: UInt32 = CoreAudioQuery.get(aggregateID, kAudioDevicePropertyDeviceIsRunningSomewhere, 0) ?? 0
@@ -36,7 +41,7 @@ enum PhoneMode {
 
     /// Creates the tap and the "Earshot Phone" device once (they last until Earshot quits).
     static func ensureDevice() {
-        guard aggregateID == kAudioObjectUnknown else { return }
+        guard enabled, aggregateID == kAudioObjectUnknown else { return }
         do { try build() } catch {
             let why = "\(error)"
             if why != lastFailure { Log.write("phone: no Earshot Phone device yet: \(why)"); lastFailure = why }
