@@ -45,14 +45,26 @@ struct MenuHeader: View {
                 ForEach([1.5, 2.0, 2.5, 3.0], id: \.self) { s in
                     chip(String(format: "%.3g×", s), on: abs(settings.speed - s) < 0.01) { settings.speed = s }
                 }
-                Spacer()
-                Text(String(format: "%.2g×", settings.speed))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
+            speedRow("Normal", value: $settings.speed, range: 0.7...4.0)
+            speedRow("Boost", value: $settings.boostSpeed, range: 1.0...4.0)
+            speedRow("Slow", value: $settings.slowSpeed, range: 0.5...2.0)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(width: 300, alignment: .leading)
+    }
+
+    /// A speed slider in 5% steps, showing the speed as a percentage and as ×.
+    private func speedRow(_ name: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 8) {
+            Text(name).font(.caption).foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
+            Slider(value: Binding(get: { value.wrappedValue },
+                                  set: { value.wrappedValue = ($0 * 20).rounded() / 20 }), in: range)
+                .controlSize(.small)
+            Text("\(Int((value.wrappedValue * 100).rounded()))% · \(String(format: "%.2f", value.wrappedValue))×")
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 82, alignment: .trailing)
+        }
     }
 
     private var dotColor: Color {

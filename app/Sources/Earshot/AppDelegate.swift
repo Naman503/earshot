@@ -505,6 +505,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
 
+    // MARK: Menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        // The live card: status, progress, playback controls, quick speed.
+        let header = NSMenuItem()
+        let card = NSHostingView(rootView: MenuHeader(reader: reader, kokoro: kokoro, settings: settings,
+                                                      output: audio.target(settings: settings)?.name))
+        card.setFrameSize(card.fittingSize)
+        header.view = card
+        menu.addItem(header)
+        if let today = insights.todayLine {
+            let line = NSMenuItem(title: today, action: #selector(openInsights), keyEquivalent: "")
+            line.target = self
+            menu.addItem(line)
+        }
+        menu.addItem(.separator())
+        add(menu, "Read under the pointer", .smartRead)
+        add(menu, "Read the clipboard", .clipboard)
+        add(menu, "Summarize this page", .summarize)
+        add(menu, "Read the latest reply", .readLatestReply)
+        let waiting = listeningQueue.waiting
+        if !waiting.isEmpty {
+            add(menu, "Play listening queue (\(waiting.count))", .playQueue)
+            let list = NSMenuItem(title: "Waiting replies", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for item in waiting {
+                let entry = NSMenuItem(title: String(SessionTranscript.shortName(item.title, words: 8).prefix(60)), action: #selector(playQueued(_:)), keyEquivalent: "")
+                entry.target = self
+                entry.representedObject = item.id
+                sub.addItem(entry)
+            }
+            sub.addItem(.separator())
+            let clear = NSMenuItem(title: "Clear the queue", action: #selector(clearQueue), keyEquivalent: "")
+            clear.target = self
+            sub.addItem(clear)
+            list.submenu = sub
+            menu.addItem(list)
+        }
+        add(menu, pageWatcher.pinnedTitle.map { "Stop auto-reading “\($0.prefix(40))”" } ?? "Auto-read new text on this page", .autoReadToggle)
+        // Quick control over auto-read: off, on, or held for a while.
+        let auto = NSMenuItem(title: "Auto-read replies", action: #selector(menuAction(_:)), keyEquivalent: "")
+        auto.target = self
+        auto.representedObject = ReadAction.autoReadOnOff.rawValue
+        auto.state = settings.autoReadEnabled ? .on : .off
+        menu.addItem(auto)
+        if settings.autoReadEnabled {
+            let pause = NSMenuItem(title: pageWatcher.isPaused ? "Resume auto-read now" : "Pause auto-read for 1 hour",
+                                   action: #selector(pauseAutoRead), keyEquivalent: "")
+            pause.target = self
+            menu.addItem(pause)
+        }
+        let more = NSMenuItem(title: "More ways to read", action: nil, keyEquivalent: "")
+        let moreMenu = NSMenu()
+        for action: ReadAction in [.section, .fromHere, .visible, .window] {
+            add(moreMenu, action.title, action)
+        }
+        more.submenu = moreMenu
+        menu.addItem(more)
+        if !reader.history.isEmpty {
+            let recent = NSMenuItem(title: "Recently read", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for (i, text) in reader.history.prefix(10).enumerated() {
+                let title = text.replacingOccurrences(of: "\n", with: " ").prefix(60)
+                let item = NSMenuItem(title: String(title) + (text.count > 60 ? "…" : ""), action: #selector(readHistory(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = i
+                sub.addItem(item)
+            }
+            recent.submenu = sub
+            menu.addItem(recent)
+        }
+        if !announcer.history.isEmpty {
+            let recent = NSMenuItem(title: "Recent notifications", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for note in announcer.history.prefix(10) {
+                let item = NSMenuItem(title: "\(note.app): \(note.who)", action: #selector(readNote(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = note.id
+                sub.addItem(item)
+            }
+            recent.submenu = sub
+            menu.addItem(recent)
+        }
+        menu.addItem(.separator())
+        let ins = NSMenuItem(title: "Insights…", action: #selector(openInsights), keyEquivalent: "")
+        ins.target = self
+        menu.addItem(ins)
+        let s = NSMenuItem(title: "Settings…", action: #selector(openSettingsMenu), keyEquivalent: ",")
+        s.target = self
+        menu.addItem(s)
+        menu.addItem(withTitle: "Quit Earshot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
     private func add(_ menu: NSMenu, _ title: String, _ action: ReadAction) {
         let item = NSMenuItem(title: title, action: #selector(menuAction(_:)), keyEquivalent: "")
         item.target = self
