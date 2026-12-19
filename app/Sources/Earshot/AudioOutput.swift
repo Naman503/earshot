@@ -188,9 +188,13 @@ final class AudioOutput: ObservableObject {
     private let openedLock = NSLock()
     nonisolated(unsafe) private var openedInBackground: (id: AudioDeviceID, at: Date, name: String)?
 
+    /// The device a background open is working on (main thread only).
+    private var opening: AudioDeviceID?
+
     /// Starts opening `device` now, without waiting. Harmless if `prepare` follows.
     func openInBackground(device: OutputDevice) {
-        guard device.id != currentDevice || !engine.isRunning else { return }
+        guard device.id != currentDevice || !engine.isRunning, opening != device.id else { return }
+        opening = device.id
         let engine = engine, id = device.id, name = "\(device.name) (\(device.kind))"
         nonisolated(unsafe) let unsafeEngine = engine
         openQueue.async { [weak self] in
@@ -206,6 +210,7 @@ final class AudioOutput: ObservableObject {
     /// Waits for a background open, then takes over its result.
     private func settleBackgroundOpen() {
         openQueue.sync {}
+        opening = nil
         openedLock.lock()
         let opened = openedInBackground
         openedInBackground = nil
@@ -226,6 +231,29 @@ final class AudioOutput: ObservableObject {
         }
         engine.prepare()
         try? engine.start()
+    }
+
+    /// Opens `device` without holding up the main thread (Bluetooth earbuds
+    /// take up to 2 s to open; waiting for that on the main thread froze the
+    /// app), then calls `done` on the main thread.
+    func prepareAsync(device: OutputDevice, done: @escaping (Error?) -> Void) {
+        if device.id == currentDevice, engine.isRunning, opening == nil {
+            done(nil)
+            return
+        }
+        openInBackground(device: device)
+        openQueue.async {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    do {
+                        try self.prepare(device: device)  // the open is done: this no longer waits
+                        done(nil)
+                    } catch {
+                        done(error)
+                    }
+                }
+            }
+        }
     }
 
     /// Starts the engine on `device`.
@@ -316,6 +344,12 @@ final class AudioOutput: ObservableObject {
     /// Closes the output. True if it was open.
     @discardableResult
     func shutdown() -> Bool {
+        // An open still in progress: close once it's done, rather than make
+        // the main thread wait for the earbuds.
+        if opening != nil {
+            openQueue.async { DispatchQueue.main.async { MainActor.assumeIsolated { _ = self.shutdown() } } }
+            return false
+        }
         settleBackgroundOpen()
         let wasRunning = engine.isRunning
         player.stop()

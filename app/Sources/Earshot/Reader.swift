@@ -366,32 +366,39 @@ final class Reader: ObservableObject {
         fill()
         // Checking whether other media really plays takes a moment; the voice is already on its way.
         if effectiveMediaPolicy == .pauseAndResume, !testMuted, !duringCall, !CallWatch.shared.inCall, !media.hasPaused { media.pauseOthers() }
-        do {
-            try audio.prepare(device: device)
-        } catch {
-            readID += 1
-            kokoro.cancelPending()
-            chunks = []
-            requested = []
-            flash("Couldn't start audio: \(error.localizedDescription)")
-            return false
-        }
-        let settleFirst = quietOthers()
-        deviceID = device.id
-        applyAudioSettings()
-        startWordTracking()
-        if settleFirst {
-            // Ducking just reconfigured the output; let it settle before speaking.
-            let id = readID
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self, self.readID == id, self.state != .paused else { return }
+        // The output opens off the main thread; the reading carries on once
+        // it's open (a newer reading or a stop in between cancels this one).
+        let startID = readID
+        setState(.preparing)
+        outputReady = false
+        audio.prepareAsync(device: device) { [weak self] error in
+            guard let self, self.readID == startID else { return }
+            self.outputReady = true
+            if let error {
+                self.readID += 1
+                self.kokoro.cancelPending()
+                self.chunks = []
+                self.requested = []
+                self.setState(.idle)
+                self.flash("Couldn't start audio: \(error.localizedDescription)")
+                return
+            }
+            let settleFirst = self.quietOthers()
+            self.deviceID = device.id
+            self.applyAudioSettings()
+            self.startWordTracking()
+            if settleFirst {
+                // Ducking just reconfigured the output; let it settle before speaking.
+                let id = self.readID
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self, self.readID == id, self.state != .paused else { return }
+                    self.audio.playSafely()
+                }
+            } else {
                 self.audio.playSafely()
             }
-        } else {
-            audio.playSafely()
+            self.fill()
         }
-        setState(.preparing)
-        fill()
         return true
     }
 
@@ -417,6 +424,7 @@ final class Reader: ObservableObject {
         }
         rememberPlace()
         readID += 1
+        outputReady = true  // a start still waiting on the output is cancelled
         playToken += 1
         audio.player.stop()
         kokoro.cancelPending()
@@ -908,7 +916,12 @@ final class Reader: ObservableObject {
     var debugVoiceDelay: TimeInterval = 0
     private var debugDelayed = false
 
+    /// False while this reading's output is still opening: sentences that
+    /// arrive meanwhile wait, and are queued as soon as it's open.
+    private var outputReady = true
+
     private func scheduleReady() {
+        guard outputReady else { return }
         if debugVoiceDelay > 0, !debugDelayed {
             let token = playToken
             DispatchQueue.main.asyncAfter(deadline: .now() + debugVoiceDelay) { [weak self] in
