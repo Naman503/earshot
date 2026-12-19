@@ -276,7 +276,9 @@ final class TextGrabber {
                 { self.paramValue(web, "AXTextMarkerRangeForUIElement", el) },
                 { self.paramValue(el, "AXTextMarkerRangeForUIElement", el) },
             ]
-            for make in candidates {
+            let t0 = Date()
+            for (n, make) in candidates.enumerated() {
+                defer { if Self.debugMarkers, range != nil || n == candidates.count - 1 { Log.write("grab: paragraph range from way \(n + 1) in \(Int(Date().timeIntervalSince(t0) * 1000)) ms") } }
                 guard let r = make() else { continue }
                 let t = paramString(web, "AXStringForTextMarkerRange", r) ?? paramString(el, "AXStringForTextMarkerRange", r)
                 // Real words only: a tap beside a list item can come back as just
@@ -317,6 +319,8 @@ final class TextGrabber {
             grab.locator = webLocator(web: web, start: AXTextMarkerRangeCopyStartMarker(range as! AXTextMarkerRange), element: el,
                                       wholePage: unit == .fromHere || unit == .window)
         }
+        let t1 = Date()
+        defer { if Self.debugMarkers { Log.write("grab: neighbour paragraphs in \(Int(Date().timeIntervalSince(t1) * 1000)) ms") } }
         if unit == .paragraph, let n = blockNeighbours(of: el) {
             // Chromium ends "the paragraph" at inline code (and some other inline
             // elements), which lost the rest of the sentence every time. The page's

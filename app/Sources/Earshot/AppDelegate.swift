@@ -148,6 +148,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   let action = self.settings.gestures[TrackpadTap(fingers: fingers, taps: 1)],
                   [.smartRead, .fromHere, .section, .visible, .window, .summarize].contains(action) else { return }
             self.reader.prepareOutput()
+            // Find the text now, during the wait for a possible second tap
+            // (0.3 s), instead of after it. Reading only AX text shows nothing;
+            // if it turns out to be a double tap, the result is simply unused.
+            let unit: GrabUnit? = switch action {
+            case .smartRead: .paragraph
+            case .fromHere: .fromHere
+            case .section: .section
+            case .visible: .visible
+            case .window: .window
+            default: nil
+            }
+            if let unit, AXIsProcessTrusted() {
+                let point = TextGrabber.pointer, grabber = self.grabber
+                self.earlyGrab = (unit, point, Date(), Task.detached { await grabber.grab(unit, at: point) })
+            }
         }
         trackpad.onGesture = { [weak self] g in
             guard let self, self.settings.gesturesEnabled, let action = self.settings.gestures[g], action != .none else { return }
@@ -344,6 +359,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Text being found since the first tap of a possible single tap.
+    private var earlyGrab: (unit: GrabUnit, point: CGPoint, at: Date, task: Task<Grab?, Never>)?
+
     private func grabAndRead(_ unit: GrabUnit) {
         guard AXIsProcessTrusted() else {
             reader.flash("Earshot needs Accessibility permission")
@@ -352,15 +370,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let point = TextGrabber.pointer
         let grabber = self.grabber
-        let started = Date()
+        var started = Date()
+        // The first tap already started finding this text: use that.
+        var early: Task<Grab?, Never>?
+        if let e = earlyGrab, e.unit == unit, Date().timeIntervalSince(e.at) < 1.5,
+           hypot(e.point.x - point.x, e.point.y - point.y) < 12 {
+            early = e.task
+            started = e.at
+        }
+        earlyGrab = nil
         // Open the earbuds' stream while the text is found (the grab runs off
         // the main thread, so this overlaps it).
         DispatchQueue.main.async { self.reader.prepareOutput() }
-        Task.detached {
-            let grab = await grabber.grab(unit, at: point)
+        Task.detached { [early] in
+            let grab = if let early { await early.value } else { await grabber.grab(unit, at: point) }
             await MainActor.run {
                 let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
-                Log.write("grab \(unit.rawValue) in \(app): \(grab?.source ?? "nothing") in \(Int(Date().timeIntervalSince(started) * 1000)) ms: \(grab?.text.prefix(80) ?? "")")
+                Log.write("grab \(unit.rawValue) in \(app): \(grab?.source ?? "nothing") in \(Int(Date().timeIntervalSince(started) * 1000)) ms\(early != nil ? " (from the first tap)" : ""): \(grab?.text.prefix(80) ?? "")")
                 if (grab?.text.count ?? 0) < 25 {
                     // Grabbed almost nothing: record what's under the pointer, to see why.
                     let grabber = self.grabber
