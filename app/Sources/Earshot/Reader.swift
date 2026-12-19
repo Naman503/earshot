@@ -183,6 +183,12 @@ final class Reader: ObservableObject {
     @discardableResult
     func read(_ raw: String, source: String, quiet: Bool = false, locator: WordLocator? = nil,
               onFinish: (() -> Void)? = nil, onInterrupt: (() -> Void)? = nil) -> Bool {
+        // A Phonon voice leaves Kokoro asleep; if this text has Hindi in it,
+        // wake Kokoro now so it's ready by the time that line comes up.
+        if VoiceCatalog.isPhonon(testVoice ?? settings.voice),
+           raw.unicodeScalars.contains(where: { (0x0900...0x097F).contains($0.value) }) {
+            kokoro.warm(voice: settings.hindiVoice.isEmpty ? "hf_alpha" : settings.hindiVoice)
+        }
         // The voice was put to sleep to save memory: wake it and wait (a few
         // seconds) rather than switching to the Apple voice.
         if settings.engine == .kokoro, kokoro.status == .asleep || kokoro.waking {

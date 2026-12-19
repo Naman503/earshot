@@ -113,6 +113,9 @@ final class KokoroEngine: ObservableObject {
             Log.write("engine: voice model missing — downloading it (about 350 MB, once)")
         }
         env["TOKENIZERS_PARALLELISM"] = "false"
+        // The main voice: with a Phonon voice the engine leaves Kokoro asleep
+        // (it wakes for Hindi lines only), saving ~500 MB.
+        env["EARSHOT_VOICE"] = UserDefaults.standard.string(forKey: "voice") ?? "af_heart"
         p.environment = env
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         p.standardInput = inPipe

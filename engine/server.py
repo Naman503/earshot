@@ -180,33 +180,126 @@ def top_priority():
         traceback.print_exc()
 
 
+class Kokoro:
+    """Kokoro in its own helper process, started only when a Kokoro voice is
+    needed. With a Phonon voice as the main one it starts for the odd Hindi
+    line and is closed after KOKORO_IDLE seconds unused, which gives all its
+    memory (~700 MB) back; Python would keep it if it ran in this process."""
+
+    def __init__(self):
+        self.proc = None
+        self.used = 0.0
+
+    def loaded(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def idle_for(self):
+        import time
+        return time.monotonic() - self.used
+
+    def _start(self, voice):
+        import subprocess
+        self.proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--kokoro-worker", voice],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        if json.loads(self.proc.stdout.readline())["type"] != "ready":
+            raise RuntimeError("kokoro helper didn't start")
+        print("kokoro: started", file=sys.stderr)
+
+    def synth(self, text, voice, speed=1.0, touch=True):
+        """(audio at its natural pace, [(word, start s, end s), ...])"""
+        import time
+        import numpy as np
+        if touch:
+            self.used = time.monotonic()
+        for attempt in (1, 2):  # the helper may have died: start it again once
+            try:
+                if not self.loaded():
+                    self._start(voice)
+                self.proc.stdin.write((json.dumps({"text": text, "voice": voice, "speed": speed}) + "\n").encode())
+                self.proc.stdin.flush()
+                head = json.loads(self.proc.stdout.readline())
+                body = self.proc.stdout.read(head["bytes"]) if head["bytes"] else b""
+                if head.get("error"):
+                    raise RuntimeError(head["error"])
+                return np.frombuffer(body, dtype="<f4").copy(), [tuple(w) for w in head["words"]]
+            except (BrokenPipeError, ValueError, KeyError):
+                self.close()
+                if attempt == 2:
+                    raise
+
+    def close(self):
+        if self.proc is not None:
+            try:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+            except Exception:
+                pass
+            self.proc = None
+            print("kokoro: closed (unused)", file=sys.stderr)
+
+
+def kokoro_worker():
+    """--kokoro-worker: one request per line ({"text", "voice", "speed"}), each
+    answered with a JSON line {"bytes", "words"} and the float32 audio."""
+    out = PROTO  # the real stdout (the module already sent fd 1 to stderr)
+    top_priority()
+    import numpy as np
+    import mlx.core as mx
+    from mlx_audio.tts.utils import load_model
+    model = load_model(MODEL_ID)
+    try:
+        # Keep the voice in RAM while it's in use, and MLX's buffer cache small
+        # (it only grows otherwise; it's emptied after each sentence too).
+        mx.set_wired_limit(int(1.5 * 1024 ** 3))
+        mx.set_cache_limit(256 * 1024 ** 2)
+    except Exception:
+        traceback.print_exc()
+    # Warm only the voice it was started for (other languages warm on first use).
+    first = sys.argv[sys.argv.index("--kokoro-worker") + 1] if len(sys.argv) > sys.argv.index("--kokoro-worker") + 1 else "af_heart"
+    for _ in model.generate("Ready." if first[:1] != "h" else "तैयार।", voice=first, speed=1.0, lang_code=lang_for(first)):
+        pass
+    out.write(b'{"type": "ready"}\n')
+    for line in sys.stdin:
+        try:
+            msg = json.loads(line)
+            chunks, words, offset = [], [], 0.0
+            pipeline = model._get_pipeline(lang_for(msg["voice"]))
+            for r in pipeline(msg["text"], voice=msg["voice"], speed=float(msg.get("speed", 1.0)), split_pattern=r"\n+"):
+                if r.audio is None:
+                    continue
+                a = np.asarray(r.audio, dtype=np.float32).reshape(-1)
+                words.extend(word_times(r.tokens, offset))
+                chunks.append(a)
+                offset += a.size / SAMPLE_RATE
+            audio = (np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)).astype("<f4").tobytes()
+            out.write(json.dumps({"bytes": len(audio), "words": words}).encode() + b"\n" + audio)
+            mx.clear_cache()
+        except Exception as exc:
+            traceback.print_exc()
+            out.write(json.dumps({"bytes": 0, "words": [], "error": str(exc)}).encode() + b"\n")
+
+
+KOKORO_IDLE = float(os.environ.get("EARSHOT_KOKORO_IDLE", 300))  # seconds
+
+
 def main():
     top_priority()
     import numpy as np
     from huggingface_hub import snapshot_download
-    from mlx_audio.tts.utils import load_model
 
-    model = load_model(MODEL_ID)
     model_path = snapshot_download(MODEL_ID)
-    # Keep the voice in RAM: when the Mac is short of memory, macOS otherwise
-    # moves the model to disk and each sentence waits seconds to read it back.
-    import mlx.core as mx
-    try:
-        mx.set_wired_limit(int(1.5 * 1024 ** 3))
-        # MLX keeps freed GPU buffers for reuse, up to ~12 GB by default. Every
-        # sentence has a different size, so that cache only grows — it took most
-        # of the Mac's memory. Keep it small; it's emptied after each sentence too.
-        mx.set_cache_limit(256 * 1024 ** 2)
-    except Exception:
-        traceback.print_exc()
-    # Warm both English pipelines so the first real request is fast.
-    for voice in ("af_heart", "bf_emma"):
-        for _ in model.generate("Ready.", voice=voice, speed=1.0, lang_code=lang_for(voice)):
-            pass
+    kokoro = Kokoro()
+    # The app's main voice: with a Phonon voice, Kokoro stays asleep until a
+    # Kokoro voice (Hindi) is asked for.
+    start_voice = os.environ.get("EARSHOT_VOICE", "af_heart")
+    if start_voice.startswith(PHONON_PREFIX) and PHONON.available():
+        PHONON.load()
+    else:
+        kokoro.synth("Ready.", "af_heart")
     send({"type": "ready"})
 
     queue = deque()
-    last_voice = {"v": "af_heart"}
+    last_voice = {"v": start_voice}
     cond = threading.Condition()
     floor = {"id": -1}
 
@@ -249,11 +342,14 @@ def main():
             try:
                 voice = msg.get("voice") or last_voice["v"]
                 if voice.startswith(PHONON_PREFIX):
-                    PHONON.load()
+                    PHONON.load().synth("Ready.", voice=voice[len(PHONON_PREFIX):])
+                    # Kokoro asleep again once nothing has used it for a while.
+                    if idle and kokoro.loaded() and kokoro.idle_for() > KOKORO_IDLE:
+                        kokoro.close()
                     continue
-                for _ in model._get_pipeline(lang_for(voice))("Ready.", voice=voice, speed=1.0):
-                    pass
-                mx.clear_cache()
+                if idle and not kokoro.loaded():
+                    continue  # don't start Kokoro just to keep it warm
+                kokoro.synth("Ready.", voice, touch=not idle)  # keeping warm isn't use
             except Exception:
                 traceback.print_exc()
             continue
@@ -262,7 +358,8 @@ def main():
                 continue
         try:
             voice = msg.get("voice") or "af_heart"
-            last_voice["v"] = voice
+            if voice[:1] != "h":  # a Hindi line doesn't change the main voice
+                last_voice["v"] = voice
             stretch = float(msg.get("stretch", 1.0))
             natural = None
             if voice.startswith(PHONON_PREFIX):
@@ -275,16 +372,7 @@ def main():
                     traceback.print_exc()
                     natural, voice = None, "af_heart"
             if natural is None:
-                pipeline = model._get_pipeline(lang_for(voice))
-                chunks, words, offset = [], [], 0.0
-                for r in pipeline(msg["text"], voice=voice, speed=float(msg.get("speed", 1.0)), split_pattern=r"\n+"):
-                    if r.audio is None:
-                        continue
-                    a = np.asarray(r.audio, dtype=np.float32).reshape(-1)
-                    words.extend(word_times(r.tokens, offset))
-                    chunks.append(a)
-                    offset += a.size / SAMPLE_RATE
-                natural = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+                natural, words = kokoro.synth(msg["text"], voice, float(msg.get("speed", 1.0)))
             # The voice is generated once at its natural pace; each speed is only
             # a time-compression of it, so extra speeds cost little.
             parts, blobs = [], []
@@ -295,11 +383,13 @@ def main():
             body = b"".join(blobs)
             send({"type": "audio", "id": msg["id"], "sr": SAMPLE_RATE, "bytes": len(body),
                   "words": parts[0]["words"], "parts": parts}, body)
-            mx.clear_cache()
         except Exception as exc:  # keep serving after a bad request
             traceback.print_exc()
             send({"type": "error", "id": msg["id"], "message": str(exc)})
 
 
 if __name__ == "__main__":
-    main()
+    if "--kokoro-worker" in sys.argv:
+        kokoro_worker()
+    else:
+        main()
