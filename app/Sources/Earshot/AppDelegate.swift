@@ -140,6 +140,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self.perform(action)
         }
+        // A tap that will read (once the double-tap wait is over): wake the
+        // earbuds now, 0.3 s sooner. Let go again soon if it turns out to be
+        // a double or triple tap.
+        trackpad.onFirstTap = { [weak self] fingers in
+            guard let self, self.settings.gesturesEnabled,
+                  let action = self.settings.gestures[TrackpadTap(fingers: fingers, taps: 1)],
+                  [.smartRead, .fromHere, .section, .visible, .window, .summarize].contains(action) else { return }
+            self.reader.prepareOutput()
+        }
         trackpad.onGesture = { [weak self] g in
             guard let self, self.settings.gesturesEnabled, let action = self.settings.gestures[g], action != .none else { return }
             // A desktop switch (four-finger swipe) right around it: it was a swipe.
@@ -1135,6 +1144,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "--late-voice":
                 // With --read-muted: the voice arrives this many ms late each time.
                 reader.debugVoiceDelay = (Double(value) ?? 0) / 1000
+            case "--test-voice":
+                // Test copies: read with this voice (settings stay untouched).
+                if Self.isSecondCopy { reader.testVoice = value }
             case "--read-muted":
                 // "App": muted reading of a long paragraph in that app, with the page
                 // highlight, to measure what the app does while reading.
@@ -1242,6 +1254,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         let t = Date()
                         let web = self.grabber.webAreaFrame(of: el) ?? v
                         Log.write("room-test: page bottom below \(web): \(self.grabber.pageBottom(from: el, below: web, column: self.grabber.elementFrame(el).map { $0.minX...$0.maxX }).map { "\($0)" } ?? "none") in \(Int(Date().timeIntervalSince(t) * 1000)) ms")
+                    }
+                }
+            case "--voices-shot":
+                // Renders the Phonon group of the voice picker to a PNG (layout check).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    let group = VoiceCatalog.grouped(available: []).last!
+                    let view = Form {
+                        Section {
+                            ForEach(group.voices, id: \.self) { id in
+                                HStack {
+                                    Image(systemName: "circle").foregroundStyle(.secondary)
+                                    Text(VoiceCatalog.label(id))
+                                    Spacer()
+                                    Image(systemName: "play.circle").foregroundStyle(.secondary)
+                                }
+                            }
+                        } header: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(group.title)
+                                Text(group.detail).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }.formStyle(.grouped).frame(width: 560, height: 560)
+                    let card = NSHostingView(rootView: view)
+                    card.setFrameSize(NSSize(width: 560, height: 560))
+                    let w = NSWindow(contentRect: NSRect(origin: CGPoint(x: -20000, y: -20000), size: card.frame.size),
+                                     styleMask: .borderless, backing: .buffered, defer: false)
+                    w.appearance = NSAppearance(named: .darkAqua)
+                    w.contentView = card
+                    w.orderBack(nil)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        let rep = card.bitmapImageRepForCachingDisplay(in: card.bounds)!
+                        card.cacheDisplay(in: card.bounds, to: rep)
+                        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: value))
+                        w.orderOut(nil)
                     }
                 }
             case "--menu-shot":

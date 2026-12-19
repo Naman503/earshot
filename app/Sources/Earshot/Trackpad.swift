@@ -19,6 +19,9 @@ final class Trackpad {
     nonisolated private static let positionOffset = 32
 
     var onGesture: ((TrackpadTap) -> Void)?
+    /// A single tap just landed and is waiting ~0.3 s for a possible second
+    /// tap: a chance to start waking the earbuds early. (fingers)
+    var onFirstTap: ((Int) -> Void)?
     private(set) var available = false
     private var devices: [UnsafeMutableRawPointer] = []
     private var stopFn: Stop?
@@ -107,7 +110,15 @@ final class Trackpad {
             }
         }
         let frame = TapRecognizer.Frame(time: ProcessInfo.processInfo.systemUptime, points: points)
-        let out = lock.withLock { recognizer.feed(frame) }
+        let (out, waiting) = lock.withLock { () -> ([TrackpadTap], Int?) in
+            let before = recognizer.waitingFirstTap
+            let out = recognizer.feed(frame)
+            let now = recognizer.waitingFirstTap
+            return (out, now != nil && before == nil ? now : nil)
+        }
+        if let waiting {
+            DispatchQueue.main.async { MainActor.assumeIsolated { current?.onFirstTap?(waiting) } }
+        }
         if !out.isEmpty {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { out.forEach { current?.onGesture?($0) } }

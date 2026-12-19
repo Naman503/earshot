@@ -2110,7 +2110,12 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
         let passes: [(NSRange, Bool, Bool)] = found
             ? [(near, false, true), (NSRange(location: from, length: min(150, text.length - from)), false, false)]
                 + (lost ? [(far, false, true), (NSRange(location: max(0, from - 1500), length: from - max(0, from - 1500)), true, true)] : [])
-            : [(ahead, false, true), (behind, true, true), (near, false, false)]
+            // The first word: right where the tapped text starts, then just
+            // before it, and only then anywhere on the page. Searching the
+            // whole page first let the same phrase in a later message win, and
+            // the highlight started at the bottom.
+            : [(near, false, true), (NSRange(location: max(0, from - 400), length: from - max(0, from - 400)), true, true),
+               (ahead, false, true), (behind, true, true), (near, false, false)]
         for (window, backwards, strict) in passes {
             var search = window
             while search.length > 0, let r = wholeWord(core, in: search, backwards: backwards) {

@@ -645,6 +645,7 @@ dependencies = [
     { name = "en-core-web-sm" },
     { name = "misaki", extra = ["en"] },
     { name = "mlx-audio" },
+    { name = "ptts" },
 ]
 
 [package.metadata]
@@ -653,6 +654,7 @@ requires-dist = [
     { name = "en-core-web-sm", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" },
     { name = "misaki", extras = ["en"], specifier = ">=0.9.4" },
     { name = "mlx-audio", specifier = ">=0.6.3" },
+    { name = "ptts", specifier = ">=0.10.0" },
 ]
 
 [[package]]
@@ -1564,6 +1566,25 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/3f/d9/55b4d738a856b63795fc1a04e004b97d409d5459e1e0873d7df38033600a/preshed-3.0.15-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:c4b7374966199383051a684f6a3da036e1d5dea85264658b672e063a0b3e24ce", size = 2005706, upload-time = "2026-10-25T23:03:37.572Z" },
     { url = "https://files.pythonhosted.org/packages/66/ec/91acb34e0c1eae3962325300055221ba5b3ba382ef38ac7203dd216e1a63/preshed-3.0.15-cp315-cp315t-win_amd64.whl", hash = "sha256:7e2e3b5e17b4f96cf2876a594549564d827b3033452c90b5a071a39a7f9562b2", size = 142353, upload-time = "2026-10-25T23:03:38.945Z" },
     { url = "https://files.pythonhosted.org/packages/a0/63/2fae2bb19b26fcb9d346e663a6fc90189b60ccbc8ccc89e110167554233d/preshed-3.0.15-cp315-cp315t-win_arm64.whl", hash = "sha256:2e519ef8b8e979eab40d18cee7a57343c9b80a1477f17f5a326f8e6ec8a350e2", size = 133133, upload-time = "2026-10-25T23:03:40.178Z" },
+]
+
+[[package]]
+name = "ptts"
+version = "0.10.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/60/91/51fe7b05acc678760487536aae9faf3ed63b0b50b526aeef0f9ebc3ab458/ptts-0.10.0.tar.gz", hash = "sha256:f2383ef4b580c38bf3b953974d94a8924deb7e59f3d77ce5ed63aad59058cfad", size = 485000, upload-time = "2026-12-18T19:38:48.164Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c7/4d/7ebde7bb894efd597433be05b6e226491aeb018687247b609041c5eff794/ptts-0.10.0-cp39-abi3-macosx_10_12_x86_64.whl", hash = "sha256:3fe4c51ebeefcdd1a6ab547b634f1e9e56164772e1d5aecbc239ffea5eec4f46", size = 8503578, upload-time = "2026-12-18T19:38:32.842Z" },
+    { url = "https://files.pythonhosted.org/packages/76/c5/55a5620bf9b2b8cf96d2667de1e7f105f6861f6999ace5812e71132efc62/ptts-0.10.0-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:b37509cf0510348cbfbb7d7f9e3f29dd36098b1fa75778fb68589566ffec0bff", size = 8253918, upload-time = "2026-12-18T19:38:34.948Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/24/bd27a0bd0ab0edf21b67d4ed7db0fe3ab24115c11ff43c4f4f6f3f234138/ptts-0.10.0-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:c906f8f00dafe2e2dfa0d623aa62f6e8dc9cc4e54572de1f7ef6e3082929c809", size = 8243008, upload-time = "2026-12-18T19:38:36.93Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/f1/aa0b74d2e2f284616e44c2649db8ee25ab6403171422ee464b470d83acf3/ptts-0.10.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:1466c6084034ab72069672575380a07423bbf97cac9766b1a00b3a8213d6fe2e", size = 9195336, upload-time = "2026-12-18T19:38:38.67Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/5f/fc1d0370079d0cc17bae65339429f511cd54ceee8f25f6eb85c25c662eac/ptts-0.10.0-cp39-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:06367a4843635759b21baa7699e671b46d54c3a24ab43c40a2817f2884f88e73", size = 8420939, upload-time = "2026-12-18T19:38:40.587Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/ef/868845bc95f10e6bc185d68cc7e2e694f72fb75e73e6381ea908ea0b2d47/ptts-0.10.0-cp39-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:0fe89bd7f11838f44d9048244a5ae0b178c08d8ddd5945f7254071caf5311a77", size = 9227023, upload-time = "2026-12-18T19:38:42.618Z" },
+    { url = "https://files.pythonhosted.org/packages/4b/0e/6f175b99352d4ccd814954e88b59912170cf7a4d0a0c5b4ca3b0a445870e/ptts-0.10.0-cp39-abi3-win_amd64.whl", hash = "sha256:02be556e2519c9bfe375a2ff2c055be29c453bbe784ab6c2c8bb555a8ac847d7", size = 8573861, upload-time = "2026-12-18T19:38:44.997Z" },
+    { url = "https://files.pythonhosted.org/packages/02/20/2d1e7ff11f0bd73e4d0b600b66fbf2ccac8d209f595a8580963e431c011b/ptts-0.10.0-cp39-abi3-win_arm64.whl", hash = "sha256:10a2b9acae593d50d3baa4105f2d5258e4e1dd6d711e6f6c71d4cd06f5be663d", size = 8026932, upload-time = "2026-12-18T19:38:46.722Z" },
 ]
 
 [[package]]

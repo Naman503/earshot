@@ -7,7 +7,7 @@ Protocol (one JSON object per line on stdin):
       Whisper, natural pace + WSOLA is far clearer at 2-3x than asking Kokoro to rush.
   {"op": "cancel_before", "id": 7}   drop queued requests with a smaller id
   {"op": "warm", "voice": "af_heart"}   a reading is about to start: page the voice in now
-  {"op": "voices"}
+  {"op": "voices"}   Kokoro ids, then "phonon:<Name>" if the Phonon runtime (ptts) is installed
   {"op": "ping"}
 
 Every reply on stdout is a JSON header line, optionally followed by exactly
@@ -93,7 +93,76 @@ def list_voices(model_path):
         return []
     names = [f.rsplit(".", 1)[0] for f in os.listdir(folder) if f.endswith((".safetensors", ".pt", ".npy"))]
     # English voices for the picker; Hindi (hf_/hm_) is chosen per paragraph by the app.
-    return sorted(n for n in set(names) if n[:1] in ("a", "b"))
+    kokoro = sorted(n for n in set(names) if n[:1] in ("a", "b"))
+    return kokoro + ([PHONON_PREFIX + v for v in PHONON_VOICES] if PHONON.available() else [])
+
+
+PHONON_MODEL = "hf://gradium/phonon-31m-en"
+PHONON_PREFIX = "phonon:"
+# Calm Phonon voices offered in the picker (the catalog has many more, most
+# made for ads and customer support).
+PHONON_VOICES = ["Hadley", "Everly", "Harper", "Delia", "Hugh", "Spencer", "Preston", "Edwin", "Maeve", "Imogen"]
+
+
+class Phonon:
+    """Gradium's Phonon 31m (Apache-2.0): loaded the first time one of its
+    voices is used, so Kokoro-only use costs no extra memory."""
+
+    def __init__(self):
+        self.tts = None
+
+    def available(self):
+        try:
+            import ptts  # noqa: F401
+            return True
+        except Exception:
+            return False
+
+    def load(self):
+        if self.tts is None:
+            import ptts
+            self.tts = ptts.TTS(PHONON_MODEL, lang="en", quant="q8")
+            self.tts.synth("Ready.", voice="Hadley")
+        return self.tts
+
+    def synth(self, text, voice):
+        import numpy as np
+        tts = self.load()
+        audio = np.asarray(tts.synth(text, voice=voice), dtype=np.float32).reshape(-1)
+        if tts.sample_rate != SAMPLE_RATE:  # Phonon speaks at 24 kHz like Kokoro; resample just in case
+            n = int(round(audio.size * SAMPLE_RATE / tts.sample_rate))
+            audio = np.interp(np.linspace(0, audio.size - 1, n), np.arange(audio.size), audio).astype(np.float32)
+        return audio, estimated_words(text, audio)
+
+
+PHONON = Phonon()
+
+
+def estimated_words(text, audio):
+    """Phonon gives no word timings: spread the voiced part of the audio over
+    the words by their length, with a little extra for each punctuation pause."""
+    import re
+    import numpy as np
+    words = [(m.group(0), m.start()) for m in re.finditer(r"[\w'’.-]*\w", text)]
+    if not words or audio.size == 0:
+        return []
+    # Leading and trailing silence aren't speech.
+    loud = np.flatnonzero(np.abs(audio) > 0.02)
+    begin = loud[0] / SAMPLE_RATE if loud.size else 0.0
+    end = (loud[-1] + 1) / SAMPLE_RATE if loud.size else audio.size / SAMPLE_RATE
+    weights = []
+    for i, (w, at) in enumerate(words):
+        nxt = words[i + 1][1] if i + 1 < len(words) else len(text)
+        gap = text[at + len(w):nxt]
+        pause = 3.0 if any(c in gap for c in ".!?;:") else 1.5 if "," in gap else 0.0
+        weights.append((len(w) + 1.0, pause))
+    total = sum(a + b for a, b in weights)
+    per = (end - begin) / total
+    out, t = [], begin
+    for (w, _), (a, b) in zip(words, weights):
+        out.append((w, t, t + a * per))
+        t += (a + b) * per
+    return out
 
 
 def top_priority():
@@ -179,6 +248,9 @@ def main():
         if msg.get("op") == "warm":
             try:
                 voice = msg.get("voice") or last_voice["v"]
+                if voice.startswith(PHONON_PREFIX):
+                    PHONON.load()
+                    continue
                 for _ in model._get_pipeline(lang_for(voice))("Ready.", voice=voice, speed=1.0):
                     pass
                 mx.clear_cache()
@@ -192,16 +264,27 @@ def main():
             voice = msg.get("voice") or "af_heart"
             last_voice["v"] = voice
             stretch = float(msg.get("stretch", 1.0))
-            pipeline = model._get_pipeline(lang_for(voice))
-            chunks, words, offset = [], [], 0.0
-            for r in pipeline(msg["text"], voice=voice, speed=float(msg.get("speed", 1.0)), split_pattern=r"\n+"):
-                if r.audio is None:
-                    continue
-                a = np.asarray(r.audio, dtype=np.float32).reshape(-1)
-                words.extend(word_times(r.tokens, offset))
-                chunks.append(a)
-                offset += a.size / SAMPLE_RATE
-            natural = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+            natural = None
+            if voice.startswith(PHONON_PREFIX):
+                try:
+                    # Phonon has one natural pace; the app's speeds come from the stretch.
+                    natural, words = PHONON.synth(msg["text"], voice[len(PHONON_PREFIX):])
+                except Exception as exc:
+                    # Never go silent: this sentence is read by Kokoro instead.
+                    print(f"phonon failed, using Kokoro: {exc}", file=sys.stderr)
+                    traceback.print_exc()
+                    natural, voice = None, "af_heart"
+            if natural is None:
+                pipeline = model._get_pipeline(lang_for(voice))
+                chunks, words, offset = [], [], 0.0
+                for r in pipeline(msg["text"], voice=voice, speed=float(msg.get("speed", 1.0)), split_pattern=r"\n+"):
+                    if r.audio is None:
+                        continue
+                    a = np.asarray(r.audio, dtype=np.float32).reshape(-1)
+                    words.extend(word_times(r.tokens, offset))
+                    chunks.append(a)
+                    offset += a.size / SAMPLE_RATE
+                natural = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
             # The voice is generated once at its natural pace; each speed is only
             # a time-compression of it, so extra speeds cost little.
             parts, blobs = [], []

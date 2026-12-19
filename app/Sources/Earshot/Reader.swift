@@ -496,10 +496,15 @@ final class Reader: ObservableObject {
     }
 
     /// The voice for one chunk: Devanagari text gets the Hindi voice, if chosen.
+    /// Phonon speaks only English, so Hindi always goes to a Kokoro Hindi voice then.
     private func voice(for text: String) -> String {
-        guard !settings.hindiVoice.isEmpty, Self.mostlyDevanagari(text) else { return settings.voice }
-        return settings.hindiVoice
+        let main = testVoice ?? settings.voice
+        guard Self.mostlyDevanagari(text) else { return main }
+        if !settings.hindiVoice.isEmpty { return settings.hindiVoice }
+        return VoiceCatalog.isPhonon(main) ? "hf_alpha" : main
     }
+    /// Test copies only: a voice to use without touching the shared settings.
+    var testVoice: String?
 
     static func mostlyDevanagari(_ text: String) -> Bool {
         var hindi = 0, letters = 0

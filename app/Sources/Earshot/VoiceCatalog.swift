@@ -18,9 +18,27 @@ enum VoiceCatalog {
                        "bm_george", "bm_daniel", "bm_lewis", "bf_lily", "bf_alice", "af_nicole", "am_santa"]),
         Group(title: "Less clear when fast", detail: "Fine at normal speed",
               voices: ["bm_fable", "af_sky", "af_jessica"]),
+        Group(title: "Phonon (newer, English only)",
+              detail: "Starts faster; the highlight is estimated. Hindi stays on Kokoro.",
+              voices: ["phonon:Hadley", "phonon:Everly", "phonon:Harper", "phonon:Delia", "phonon:Hugh",
+                       "phonon:Spencer", "phonon:Preston", "phonon:Edwin", "phonon:Maeve", "phonon:Imogen"]),
+    ]
+
+    /// Phonon voices (Gradium's Phonon 31m) are "phonon:<Name>".
+    static func isPhonon(_ id: String) -> Bool { id.hasPrefix("phonon:") }
+
+    /// From Gradium's own voice descriptions.
+    private static let phononLabels: [String: String] = [
+        "Hadley": "calm, even", "Everly": "soft, relaxed", "Harper": "American, friendly", "Delia": "low, grounded",
+        "Hugh": "soft, airy", "Spencer": "light, patient", "Preston": "focused, steady", "Edwin": "firm, tidy",
+        "Maeve": "British, brisk", "Imogen": "British, friendly",
     ]
 
     static func label(_ id: String) -> String {
+        if isPhonon(id) {
+            let name = String(id.dropFirst("phonon:".count))
+            return phononLabels[name].map { "\(name) · \($0)" } ?? name
+        }
         let parts = id.split(separator: "_")
         guard parts.count == 2, let tag = parts.first, tag.count == 2 else { return id }
         let accent = tag.first == "b" ? "British" : "American"

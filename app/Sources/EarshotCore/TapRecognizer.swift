@@ -52,6 +52,10 @@ public struct TapRecognizer {
 
     public init() {}
 
+    /// A first tap that is waiting to see if more taps follow (its finger
+    /// count), so the app can get ready while it waits.
+    public var waitingFirstTap: Int? { pending.flatMap { $0.taps == 1 ? $0.fingers : nil } }
+
     public mutating func feed(_ frame: Frame) -> [TrackpadTap] {
         var out = flush(now: frame.time, force: false)
         let n = frame.points.count

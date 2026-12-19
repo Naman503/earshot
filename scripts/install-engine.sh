@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs the Kokoro speech engine where Earshot looks for it:
+# Installs the speech engine (Kokoro, plus the optional Phonon voices) where Earshot looks for it:
 #   ~/Library/Application Support/Earshot/engine
 # Needs uv (https://docs.astral.sh/uv/). Downloads ~1 GB (voice model, Python packages) once;
 # after that the engine runs fully offline.
@@ -24,5 +24,11 @@ for voice in ("af_heart", "bf_emma"):
     for _ in m.generate("Installed.", voice=voice, lang_code=voice[0]):
         pass
 print("Kokoro voice ready")
+# Phonon (optional English voices): the model and the voices offered in the picker.
+import ptts
+tts = ptts.TTS("hf://gradium/phonon-31m-en", lang="en", quant="q8")
+for voice in ("Hadley", "Everly", "Harper", "Delia", "Hugh", "Spencer", "Preston", "Edwin", "Maeve", "Imogen"):
+    tts.synth("Installed.", voice=voice)
+print("Phonon voices ready")
 PY
 echo "Installed to $DEST — restart Earshot to use it."
