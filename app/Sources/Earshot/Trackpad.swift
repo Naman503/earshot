@@ -79,6 +79,11 @@ final class Trackpad {
     }
 
     /// Re-attach after sleep or when a Magic Trackpad connects.
+    /// Finger counts whose single tap fires without the double-tap wait.
+    func setInstant(_ fingers: Set<Int>) {
+        Self.lock.withLock { Self.recognizer.instant = fingers }
+    }
+
     func restart(maxTaps: [Int: Int]) {
         stop()
         start(maxTaps: maxTaps)

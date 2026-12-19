@@ -37,6 +37,10 @@ public struct TapRecognizer {
     /// Highest bound tap count per finger count. A tap that could still become
     /// a longer bound sequence waits `multiTapWindow` for the next tap.
     public var maxTaps: [Int: Int] = [:]
+    /// Finger counts whose single tap is reported at once, without waiting
+    /// for more taps (the app sets this while their multi-taps would do
+    /// nothing). If more taps do follow, the multi-tap is still reported.
+    public var instant: Set<Int> = []
 
     private var touchStart: Double?
     private var maxFingers = 0
@@ -48,7 +52,8 @@ public struct TapRecognizer {
     /// centre jumps without anything moving).
     private var travel = 0.0
     private var last: (count: Int, centre: CGPoint)?
-    private var pending: (fingers: Int, taps: Int, at: Double)?
+    /// `fired`: its single tap was already reported (an instant tap).
+    private var pending: (fingers: Int, taps: Int, at: Double, fired: Bool)?
 
     public init() {}
 
@@ -90,14 +95,19 @@ public struct TapRecognizer {
         guard isTap else { pending = nil; return out }
 
         if let p = pending, p.fingers == maxFingers {
-            pending = (p.fingers, p.taps + 1, frame.time)
+            pending = (p.fingers, p.taps + 1, frame.time, false)
         } else {
-            if let p = pending { out.append(TrackpadTap(fingers: p.fingers, taps: p.taps)) }
-            pending = (maxFingers, 1, frame.time)
+            if let p = pending, !p.fired { out.append(TrackpadTap(fingers: p.fingers, taps: p.taps)) }
+            pending = (maxFingers, 1, frame.time, false)
+            if instant.contains(maxFingers), (maxTaps[maxFingers] ?? 1) > 1 {
+                out.append(TrackpadTap(fingers: maxFingers, taps: 1))
+                pending?.fired = true
+            }
         }
         if let p = pending, p.taps >= (maxTaps[p.fingers] ?? 1) {
-            out.append(TrackpadTap(fingers: p.fingers, taps: p.taps))
+            if !p.fired { out.append(TrackpadTap(fingers: p.fingers, taps: p.taps)) }
             pending = nil
+            return out
         }
         return out
     }
@@ -108,7 +118,7 @@ public struct TapRecognizer {
     private mutating func flush(now: Double, force: Bool) -> [TrackpadTap] {
         guard let p = pending, touchStart == nil, force || now - p.at > multiTapWindow else { return [] }
         pending = nil
-        return [TrackpadTap(fingers: p.fingers, taps: p.taps)]
+        return p.fired ? [] : [TrackpadTap(fingers: p.fingers, taps: p.taps)]
     }
 
     static func centroid(_ pts: [CGPoint]) -> CGPoint {

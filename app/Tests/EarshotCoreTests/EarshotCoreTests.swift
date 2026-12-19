@@ -97,6 +97,22 @@ final class TapRecognizerTests: XCTestCase {
         XCTAssertEqual(r.tick(now: 1), [TrackpadTap(fingers: 3, taps: 2)])
     }
 
+    func testInstantSingleTapFiresAtOnceAndOnlyOnce() {
+        var r = TapRecognizer()
+        r.maxTaps = [3: 3, 4: 2]
+        r.instant = [3]
+        _ = r.feed(touch(3, at: 0))
+        XCTAssertEqual(r.feed(touch(0, at: 0.08)), [TrackpadTap(fingers: 3, taps: 1)])  // no 0.3 s wait
+        XCTAssertEqual(r.tick(now: 1), [])  // not reported a second time
+        // A double tap is still reported as one (stops what the first tap started).
+        _ = r.feed(touch(3, at: 2)); let first = r.feed(touch(0, at: 2.08))
+        _ = r.feed(touch(3, at: 2.2)); _ = r.feed(touch(0, at: 2.28))
+        XCTAssertEqual(first + r.tick(now: 3), [TrackpadTap(fingers: 3, taps: 1), TrackpadTap(fingers: 3, taps: 2)])
+        // Other finger counts still wait.
+        _ = r.feed(touch(4, at: 5))
+        XCTAssertEqual(r.feed(touch(0, at: 5.08)), [])
+    }
+
     func testTripleTap() {
         var r = TapRecognizer()
         r.maxTaps = [4: 3]

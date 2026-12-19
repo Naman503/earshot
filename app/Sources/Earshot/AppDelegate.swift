@@ -165,7 +165,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.earlyGrab = (unit, point, Date(), task)
                 // And have the voice start on its first sentence.
                 Task { @MainActor [weak self] in
-                    guard let self, var grab = await task.value else { return }
+                    // Not if the tap was already taken up (an instant tap reads
+                    // this same text itself).
+                    guard let self, var grab = await task.value, self.earlyGrab?.task == task else { return }
                     self.reachOut(&grab, unit)
                     self.reader.prefetchFirst(grab.text)
                 }
@@ -204,6 +206,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !Self.isSecondCopy {
             settings.$shortcuts.sink { [weak self] in self?.hotKeys.register($0) }.store(in: &bag)
         }
+        // Nothing reading, paused or asking: a double or triple tap that only
+        // stops, pauses or answers would do nothing, so single taps that read
+        // needn't wait 0.3 s to rule them out.
+        Publishers.CombineLatest3(reader.$state, announcer.$isAsking, settings.$gestures)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state, asking, gestures in
+                guard let self else { return }
+                let reads: Set<ReadAction> = [.smartRead, .paragraph, .sentence, .fromHere, .section, .visible, .window]
+                let idleOnly: Set<ReadAction> = [.stop, .pauseResume, .none]
+                var fingers = Set<Int>()
+                if state == .idle, !asking {
+                    for f in 3...5 where gestures[TrackpadTap(fingers: f, taps: 1)].map(reads.contains) == true
+                        && (2...3).allSatisfy({ gestures[TrackpadTap(fingers: f, taps: $0)].map(idleOnly.contains) ?? true }) {
+                        fingers.insert(f)
+                    }
+                }
+                self.trackpad.setInstant(fingers)
+            }.store(in: &bag)
         settings.$readScope.sink { [weak self] in self?.grabber.readScope = $0 }.store(in: &bag)
         settings.$gestures.combineLatest(settings.$gesturesEnabled).sink { [weak self] gestures, enabled in
             guard let self, !Self.isSecondCopy else { return }
