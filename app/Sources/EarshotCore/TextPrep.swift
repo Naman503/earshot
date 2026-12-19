@@ -171,12 +171,46 @@ public enum TextPrep {
             tokenizer.enumerateTokens(in: paragraph.startIndex..<paragraph.endIndex) { range, _ in
                 let sentence = paragraph[range].trimmingCharacters(in: .whitespacesAndNewlines)
                 if !sentence.isEmpty {
-                    out.append(contentsOf: split(sentence, limit: out.isEmpty ? firstMaxLength : maxLength))
+                    if out.isEmpty, sentence.count > firstMaxLength, let head = firstPiece(of: sentence, limit: firstMaxLength) {
+                        // Only the very first piece is short (it starts the
+                        // reading); the rest of its sentence goes in one piece,
+                        // so there's just one join.
+                        out.append(head)
+                        let rest = sentence.dropFirst(head.count).drop(while: { $0 == " " })
+                        if !rest.isEmpty { out.append(contentsOf: split(String(rest), limit: maxLength)) }
+                    } else {
+                        out.append(contentsOf: split(sentence, limit: out.isEmpty ? firstMaxLength : maxLength))
+                    }
                 }
                 return true
             }
         }
         return out
+    }
+
+    /// The opening words of a sentence, at most `limit` long, cut where a
+    /// voice would naturally pause: at a comma or similar if there is one,
+    /// else between words but never right after "the", "to", "of"… (a pause
+    /// there sounds broken).
+    static func firstPiece(of sentence: String, limit: Int) -> String? {
+        let window = sentence.prefix(limit)
+        let minCut = window.index(window.startIndex, offsetBy: limit / 3)
+        if let p = window[minCut...].lastIndex(where: { ",;:—–)".contains($0) }) {
+            return String(sentence[...p]).trimmingCharacters(in: .whitespaces)
+        }
+        let glue: Set<String> = ["the", "a", "an", "to", "of", "in", "on", "for", "and", "or", "so", "with", "at", "by",
+                                 "from", "is", "are", "was", "were", "be", "that", "this", "these", "my", "your", "its",
+                                 "our", "their", "his", "her", "as", "if", "but", "not", "no", "it", "i", "you", "we",
+                                 "they", "he", "she", "can", "will", "would", "should", "has", "have", "had", "do", "does"]
+        var cut = window.endIndex
+        while let space = window[minCut..<cut].lastIndex(of: " ") {
+            let before = window[..<space].split(separator: " ").last.map { $0.lowercased() } ?? ""
+            if !glue.contains(before.trimmingCharacters(in: .punctuationCharacters)) {
+                return String(sentence[..<space])
+            }
+            cut = space
+        }
+        return nil  // no good place: keep the sentence whole
     }
 
     /// Breaks one sentence into pieces no longer than `limit`, preferring
@@ -321,7 +355,9 @@ extension TextPrep {
 
     /// Chunks with code and commands handled as asked. Consecutive technical
     /// lines become one block; when skipped, the block is just "Code."
-    public static func pieces(_ text: String, technical mode: TechnicalText) -> [Piece] {
+    /// `firstMax`: the longest the reading's first piece may be (shorter
+    /// starts sooner; a fast voice can afford a shorter one).
+    public static func pieces(_ text: String, technical mode: TechnicalText, firstMax: Int = 60) -> [Piece] {
         var out: [Piece] = []
         var lastWasSkippedCode = false
         var lines = text.components(separatedBy: "\n").filter { !$0.isEmpty }
@@ -333,7 +369,7 @@ extension TextPrep {
         for (i, line) in lines.filter({ !$0.isEmpty && !isChangeSummary($0) }).enumerated() {
             guard mode != .read, isTechnical(line) else {
                 // A short first piece makes reading start sooner (~0.3 s less).
-                out += chunks(line, firstMaxLength: out.isEmpty ? 60 : 220).map { Piece(text: $0, paragraph: i, technical: false) }
+                out += chunks(line, firstMaxLength: out.isEmpty ? firstMax : 220).map { Piece(text: $0, paragraph: i, technical: false) }
                 lastWasSkippedCode = false
                 continue
             }

@@ -287,12 +287,14 @@ final class AudioOutput: ObservableObject {
     /// `leadIn` seconds of silence first, so Bluetooth earbuds are awake before the first word.
     /// The playable buffer, and how far the speech moved in it (seconds) from
     /// trimming silence and adding the lead-in, so word timings can follow.
-    func buffer(for audio: SpeechAudio, leadIn: Double = 0) -> (buffer: AVAudioPCMBuffer, shift: Double)? {
+    /// `tail`: silence kept after the last word (less where the sentence
+    /// carries on in the next piece, so the join doesn't sound like a stop).
+    func buffer(for audio: SpeechAudio, leadIn: Double = 0, tail: Double = 0.14) -> (buffer: AVAudioPCMBuffer, shift: Double)? {
         var samples = audio.samples
         if audio.sampleRate != format.sampleRate {
             samples = Self.resample(samples, from: audio.sampleRate, to: format.sampleRate)
         }
-        guard let kept = Self.speechBounds(samples, rate: format.sampleRate) else { return nil }
+        guard let kept = Self.speechBounds(samples, rate: format.sampleRate, tail: tail) else { return nil }
         samples = Array(samples[kept])
         var shift = -Double(kept.lowerBound) / format.sampleRate
         if leadIn > 0 {
@@ -364,10 +366,10 @@ final class AudioOutput: ObservableObject {
         speechBounds(s, rate: rate, threshold: threshold).map { Array(s[$0]) } ?? []
     }
 
-    static func speechBounds(_ s: [Float], rate: Double, threshold: Float = 0.003) -> Range<Int>? {
+    static func speechBounds(_ s: [Float], rate: Double, threshold: Float = 0.003, tail: Double = 0.14) -> Range<Int>? {
         guard let first = s.firstIndex(where: { abs($0) > threshold }),
               let last = s.lastIndex(where: { abs($0) > threshold }) else { return nil }
-        return max(0, first - Int(rate * 0.10))..<min(s.count, last + Int(rate * 0.14))
+        return max(0, first - Int(rate * 0.10))..<min(s.count, last + Int(rate * tail))
     }
 
     nonisolated static func resample(_ s: [Float], from: Double, to: Double) -> [Float] {

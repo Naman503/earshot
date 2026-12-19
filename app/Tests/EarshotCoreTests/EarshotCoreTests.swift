@@ -97,6 +97,15 @@ final class TapRecognizerTests: XCTestCase {
         XCTAssertEqual(r.tick(now: 1), [TrackpadTap(fingers: 3, taps: 2)])
     }
 
+    func testShortFirstPieceCutsAtANaturalPause() {
+        XCTAssertEqual(TextPrep.firstPiece(of: "This sentence is here so the reader has plenty of speech.", limit: 32),
+                       "This sentence is here")
+        XCTAssertEqual(TextPrep.firstPiece(of: "Done, and all sixty seven tests are green now.", limit: 32), "Done, and all sixty seven tests")
+        XCTAssertEqual(TextPrep.firstPiece(of: "Yes, it works on the first tap now.", limit: 32), "Yes, it works on the first tap")
+        let pieces = TextPrep.pieces("This sentence is here so the reader has plenty of speech to work with. Next one.", technical: .fast, firstMax: 32).map(\.text)
+        XCTAssertEqual(pieces, ["This sentence is here", "so the reader has plenty of speech to work with.", "Next one."])
+    }
+
     func testInstantSingleTapFiresAtOnceAndOnlyOnce() {
         var r = TapRecognizer()
         r.maxTaps = [3: 3, 4: 2]

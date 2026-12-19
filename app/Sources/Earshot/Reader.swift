@@ -178,22 +178,26 @@ final class Reader: ObservableObject {
     /// An allowed output (headphones, by default) is connected right now.
     var canPlayNow: Bool { audio.target(settings: settings) != nil }
 
-    /// Reads `raw` aloud. `quiet` skips the on-screen "connect headphones"
-    /// reminder (for notifications). `onFinish` runs only when it reads to the end.
-    @discardableResult
+    /// Phonon makes a short piece in a few dozen ms: start with just the
+    /// first few words. Kokoro keeps its longer first piece.
+    private var firstPieceMax: Int { VoiceCatalog.isPhonon(testVoice ?? settings.voice) ? 32 : 60 }
+
     /// A tap is probably about to read `raw`: have the voice make its first
     /// piece now, the way `read` will ask for it, so the reading can start
     /// at once. If the tap turns out to be something else, it goes unused.
     func prefetchFirst(_ raw: String) {
         guard settings.engine == .kokoro, kokoro.status == .ready else { return }
         let text = TextPrep.apply(settings.pronunciations, to: TextPrep.clean(raw, options: settings.textOptions))
-        let mapped = TextPrep.pieces(text, technical: settings.technicalText)
+        let mapped = TextPrep.pieces(text, technical: settings.technicalText, firstMax: firstPieceMax)
         guard let first = mapped.first else { return }
         let fast = first.technical && mapped.count > 0
         let stretch = speed * (fast ? max(settings.technicalSpeed / speed, 1) : 1)
         kokoro.prefetch(first.text, voice: voice(for: first.text), stretch: stretch)
     }
 
+    /// Reads `raw` aloud. `quiet` skips the on-screen "connect headphones"
+    /// reminder (for notifications). `onFinish` runs only when it reads to the end.
+    @discardableResult
     func read(_ raw: String, source: String, quiet: Bool = false, locator: WordLocator? = nil,
               onFinish: (() -> Void)? = nil, onInterrupt: (() -> Void)? = nil) -> Bool {
         // A Phonon voice leaves Kokoro asleep; if this text has Hindi in it,
@@ -259,7 +263,7 @@ final class Reader: ObservableObject {
             return false
         }
         let text = TextPrep.apply(settings.pronunciations, to: TextPrep.clean(raw, options: settings.textOptions))
-        let mapped = TextPrep.pieces(text, technical: settings.technicalText)
+        let mapped = TextPrep.pieces(text, technical: settings.technicalText, firstMax: firstPieceMax)
         technical = mapped.map(\.technical)
         let parts = mapped.map(\.text)
         guard !parts.isEmpty else {
@@ -882,7 +886,9 @@ final class Reader: ObservableObject {
                 Log.write("read: first piece voiced in \(Int(Date().timeIntervalSince(asked) * 1000)) ms (\(text.count) chars)")
             }
             @MainActor func version(_ a: SpeechAudio) -> Version? {
-                guard let (buffer, shift) = audio.buffer(for: a, leadIn: leadIn) else { return nil }
+                // The short first piece stops mid-sentence: keep only a breath after it.
+                let midSentence = i == leadInIndex && !(text.last.map { ".!?:;…".contains($0) } ?? true)
+                guard let (buffer, shift) = audio.buffer(for: a, leadIn: leadIn, tail: midSentence ? 0.02 : 0.14) else { return nil }
                 let duration = Double(buffer.frameLength) / buffer.format.sampleRate
                 let raw = a.words.isEmpty ? SpokenWord.estimated(for: text, duration: duration - shift) : a.words
                 let words = raw.map { SpokenWord(range: $0.range, start: $0.start + shift, end: $0.end + shift) }
