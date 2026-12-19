@@ -27,7 +27,7 @@ print("Kokoro voice ready")
 # Phonon (optional English voices): the model and the voices offered in the picker.
 import ptts
 tts = ptts.TTS("hf://gradium/phonon-31m-en", lang="en", quant="q8")
-for voice in ("Hadley", "Everly", "Harper", "Delia", "Hugh", "Spencer", "Preston", "Edwin", "Maeve", "Imogen"):
+for voice in ("Pippa", "Sterling", "Toby", "Reuben", "Imogen", "Elodie-Rose", "Everly", "Edwin", "Maeve", "Hadley", "Miles", "Master Aldric"):
     tts.synth("Installed.", voice=voice)
 print("Phonon voices ready")
 PY

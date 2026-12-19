@@ -18,10 +18,9 @@ enum VoiceCatalog {
                        "bm_george", "bm_daniel", "bm_lewis", "bf_lily", "bf_alice", "af_nicole", "am_santa"]),
         Group(title: "Less clear when fast", detail: "Fine at normal speed",
               voices: ["bm_fable", "af_sky", "af_jessica"]),
-        Group(title: "Phonon (newer, English only)",
+        Group(title: "Phonon (newer, English only; clearest first)",
               detail: "Starts faster; the highlight is estimated. Hindi stays on Kokoro.",
-              voices: ["phonon:Hadley", "phonon:Everly", "phonon:Harper", "phonon:Delia", "phonon:Hugh",
-                       "phonon:Spencer", "phonon:Preston", "phonon:Edwin", "phonon:Maeve", "phonon:Imogen"]),
+              voices: ["phonon:Pippa", "phonon:Sterling", "phonon:Toby", "phonon:Reuben", "phonon:Imogen", "phonon:Elodie-Rose", "phonon:Everly", "phonon:Edwin", "phonon:Maeve", "phonon:Hadley", "phonon:Miles", "phonon:Master Aldric"]),
     ]
 
     /// Phonon voices (Gradium's Phonon 31m) are "phonon:<Name>".
@@ -29,9 +28,10 @@ enum VoiceCatalog {
 
     /// From Gradium's own voice descriptions.
     private static let phononLabels: [String: String] = [
-        "Hadley": "calm, even", "Everly": "soft, relaxed", "Harper": "American, friendly", "Delia": "low, grounded",
-        "Hugh": "soft, airy", "Spencer": "light, patient", "Preston": "focused, steady", "Edwin": "firm, tidy",
-        "Maeve": "British, brisk", "Imogen": "British, friendly",
+        "Pippa": "British, confident", "Sterling": "American, warm", "Toby": "British, to the point",
+        "Reuben": "British, upbeat", "Imogen": "British, friendly", "Elodie-Rose": "British, crisp",
+        "Everly": "soft, relaxed", "Edwin": "firm, tidy", "Maeve": "British, brisk", "Hadley": "calm, even",
+        "Miles": "resonant, decisive", "Master Aldric": "older British, warm and deliberate",
     ]
 
     static func label(_ id: String) -> String {

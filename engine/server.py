@@ -99,9 +99,9 @@ def list_voices(model_path):
 
 PHONON_MODEL = "hf://gradium/phonon-31m-en"
 PHONON_PREFIX = "phonon:"
-# Calm Phonon voices offered in the picker (the catalog has many more, most
-# made for ads and customer support).
-PHONON_VOICES = ["Hadley", "Everly", "Harper", "Delia", "Hugh", "Spencer", "Preston", "Edwin", "Maeve", "Imogen"]
+# Phonon voices offered in the picker: the clearest at 2.55x in a Whisper
+# test (Dec 2026), clearest first. The catalog has 42 English voices.
+PHONON_VOICES = ["Pippa", "Sterling", "Toby", "Reuben", "Imogen", "Elodie-Rose", "Everly", "Edwin", "Maeve", "Hadley", "Miles", "Master Aldric"]
 
 
 class Phonon:
