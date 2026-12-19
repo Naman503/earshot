@@ -183,17 +183,43 @@ final class KokoroEngine: ObservableObject {
 
     /// Asks for audio; the returned id can be cancelled.
     func synthesize(_ text: String, voice: String, speed: Double = 1, stretch: Double = 1,
-                    also: [Double] = []) -> (id: Int, result: Task<SpeechAudio?, Never>) {
+                    also: [Double] = [], keep: Bool = false) -> (id: Int, result: Task<SpeechAudio?, Never>) {
+        // Made ahead during the double-tap wait: hand that over.
+        if !keep, speed == 1, also.isEmpty, let p = prefetched.removeValue(forKey: Self.key(text, voice, stretch)),
+           Date().timeIntervalSince(p.at) < 5 {
+            Log.write("engine: first piece was made during the tap wait")
+            return (p.id, p.task)
+        }
         let id = nextID
         nextID += 1
+        if keep { kept.insert(id) }
         let task = Task { @MainActor [weak self] () -> SpeechAudio? in
-            guard let self, self.status == .ready, id >= self.floor else { return nil }
-            return await withCheckedContinuation { c in
+            guard let self, self.status == .ready, keep || id >= self.floor else { return nil }
+            let audio = await withCheckedContinuation { c in
                 self.waiting[id] = c
-                self.send(["op": "synth", "id": id, "text": text, "voice": voice, "speed": speed, "stretch": stretch, "also": also])
+                self.send(["op": "synth", "id": id, "text": text, "voice": voice, "speed": speed, "stretch": stretch, "also": also, "keep": keep])
             }
+            self.kept.remove(id)
+            return audio
         }
         return (id, task)
+    }
+
+    /// Pieces asked for before a reading starts (during the wait to see if a
+    /// tap is a double tap). Starting a reading cancels pending requests;
+    /// these are kept, and `synthesize` hands one over when it matches.
+    private var prefetched: [String: (id: Int, at: Date, task: Task<SpeechAudio?, Never>)] = [:]
+    private var kept: Set<Int> = []
+    private static func key(_ text: String, _ voice: String, _ stretch: Double) -> String {
+        "\(voice)|\(String(format: "%.3f", stretch))|\(text)"
+    }
+
+    func prefetch(_ text: String, voice: String, stretch: Double) {
+        prefetched = prefetched.filter { Date().timeIntervalSince($0.value.at) < 5 }
+        let key = Self.key(text, voice, stretch)
+        guard status == .ready, prefetched[key] == nil else { return }
+        let r = synthesize(text, voice: voice, stretch: stretch, keep: true)
+        prefetched[key] = (r.id, Date(), r.result)
     }
 
     /// A reading is about to start: have the engine bring the voice into RAM
@@ -208,7 +234,7 @@ final class KokoroEngine: ObservableObject {
     func cancel(before id: Int) {
         floor = max(floor, id)
         send(["op": "cancel_before", "id": id])
-        for key in waiting.keys where key < id {
+        for key in waiting.keys where key < id && !kept.contains(key) {
             waiting.removeValue(forKey: key)?.resume(returning: nil)
         }
     }

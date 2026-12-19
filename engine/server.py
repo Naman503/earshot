@@ -367,7 +367,7 @@ def main():
                     queue.append(msg)
                 elif op == "cancel_before":
                     floor["id"] = max(floor["id"], int(msg["id"]))
-                    for m in [m for m in queue if m.get("op") == "synth" and m["id"] < floor["id"]]:
+                    for m in [m for m in queue if m.get("op") == "synth" and m["id"] < floor["id"] and not m.get("keep")]:
                         queue.remove(m)
                 elif op == "voices":
                     send({"type": "voices", "voices": list_voices(model_path)})
@@ -394,7 +394,9 @@ def main():
             try:
                 voice = msg.get("voice") or last_voice["v"]
                 if voice.startswith(PHONON_PREFIX):
-                    PHONON.load().synth("Ready.", voice=voice[len(PHONON_PREFIX):])
+                    tts = PHONON.load()
+                    if idle:  # keep it warm; a reading about to start needs no practice line
+                        tts.synth("Ready.", voice=voice[len(PHONON_PREFIX):])
                     # Kokoro asleep again once nothing has used it for a while.
                     if idle and kokoro.loaded() and kokoro.idle_for() > KOKORO_IDLE:
                         kokoro.close()
@@ -406,7 +408,7 @@ def main():
                 traceback.print_exc()
             continue
         with cond:
-            if msg["id"] < floor["id"]:
+            if msg["id"] < floor["id"] and not msg.get("keep"):  # keep: asked ahead for a tap
                 continue
         try:
             voice = msg.get("voice") or "af_heart"

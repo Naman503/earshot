@@ -161,7 +161,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if let unit, AXIsProcessTrusted() {
                 let point = TextGrabber.pointer, grabber = self.grabber
-                self.earlyGrab = (unit, point, Date(), Task.detached { await grabber.grab(unit, at: point) })
+                let task = Task.detached { await grabber.grab(unit, at: point) }
+                self.earlyGrab = (unit, point, Date(), task)
+                // And have the voice start on its first sentence.
+                Task { @MainActor [weak self] in
+                    guard let self, var grab = await task.value else { return }
+                    self.reachOut(&grab, unit)
+                    self.reader.prefetchFirst(grab.text)
+                }
             }
         }
         trackpad.onGesture = { [weak self] g in
@@ -359,6 +366,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Paragraph reach: read N paragraphs above and below as set in Settings.
+    private func reachOut(_ grab: inout Grab, _ unit: GrabUnit) {
+        if unit == .paragraph, settings.paragraphsBefore > 0 || settings.paragraphsAfter != 0 {
+            grab.text = TextUnits.expand(current: grab.text, before: grab.before ?? "", after: grab.after ?? "",
+                                         paragraphsBefore: settings.paragraphsBefore,
+                                         paragraphsAfter: settings.paragraphsAfter)
+        }
+    }
+
     /// Text being found since the first tap of a possible single tap.
     private var earlyGrab: (unit: GrabUnit, point: CGPoint, at: Date, task: Task<Grab?, Never>)?
 
@@ -393,12 +409,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     DispatchQueue.global().async { Log.write("grab: little text — under the pointer:\n  \(grabber.chainAt(point))") }
                 }
                 guard var grab else { self.reader.flash("Couldn't find text under the pointer"); return }
-                // Paragraph reach: read N paragraphs above and below as set in Settings.
-                if unit == .paragraph, self.settings.paragraphsBefore > 0 || self.settings.paragraphsAfter != 0 {
-                    grab.text = TextUnits.expand(current: grab.text, before: grab.before ?? "", after: grab.after ?? "",
-                                                 paragraphsBefore: self.settings.paragraphsBefore,
-                                                 paragraphsAfter: self.settings.paragraphsAfter)
-                }
+                self.reachOut(&grab, unit)
                 self.start(grab)
             }
         }

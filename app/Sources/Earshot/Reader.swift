@@ -181,6 +181,19 @@ final class Reader: ObservableObject {
     /// Reads `raw` aloud. `quiet` skips the on-screen "connect headphones"
     /// reminder (for notifications). `onFinish` runs only when it reads to the end.
     @discardableResult
+    /// A tap is probably about to read `raw`: have the voice make its first
+    /// piece now, the way `read` will ask for it, so the reading can start
+    /// at once. If the tap turns out to be something else, it goes unused.
+    func prefetchFirst(_ raw: String) {
+        guard settings.engine == .kokoro, kokoro.status == .ready else { return }
+        let text = TextPrep.apply(settings.pronunciations, to: TextPrep.clean(raw, options: settings.textOptions))
+        let mapped = TextPrep.pieces(text, technical: settings.technicalText)
+        guard let first = mapped.first else { return }
+        let fast = first.technical && mapped.count > 0
+        let stretch = speed * (fast ? max(settings.technicalSpeed / speed, 1) : 1)
+        kokoro.prefetch(first.text, voice: voice(for: first.text), stretch: stretch)
+    }
+
     func read(_ raw: String, source: String, quiet: Bool = false, locator: WordLocator? = nil,
               onFinish: (() -> Void)? = nil, onInterrupt: (() -> Void)? = nil) -> Bool {
         // A Phonon voice leaves Kokoro asleep; if this text has Hindi in it,
