@@ -65,27 +65,34 @@ final class TableSpeechTests: XCTestCase {
 }
 
 final class SpeedRampTests: XCTestCase {
-    func testClimbsToNormalAndStays() {
-        let ramp = SpeedRamp(lengths: Array(repeating: 120, count: 40), from: 0, speed: 2.6, startShare: 0.8)!
-        let shares = (0..<40).map(ramp.share)
-        XCTAssertEqual(shares[0], 0.8, accuracy: 0.001)
-        XCTAssertEqual(shares.last!, 1, accuracy: 0.001)
-        XCTAssertEqual(shares, shares.sorted())
-        XCTAssertLessThan(zip(shares.dropFirst(), shares).map(-).max()!, 0.03)  // no step you'd notice
-        XCTAssertEqual(ramp.share(at: 99), 1)
+    func testClimbsToTheTopAndStays() {
+        let ramp = SpeedRamp(lengths: Array(repeating: 120, count: 40), from: 0, low: 2.5, high: 3.1)!
+        let speeds = (0..<40).map(ramp.speed)
+        XCTAssertEqual(speeds[0], 2.5, accuracy: 0.001)
+        XCTAssertEqual(speeds.last!, 3.1, accuracy: 0.001)
+        XCTAssertEqual(speeds, speeds.sorted())
+        XCTAssertLessThan(zip(speeds.dropFirst(), speeds).map(-).max()!, 0.06)  // no step you'd notice
+        XCTAssertEqual(ramp.speed(at: 99), 3.1, accuracy: 0.001)
     }
 
     func testShortReadingsAreLeftAlone() {
-        XCTAssertNil(SpeedRamp(lengths: [100, 100], from: 0, speed: 2.6, startShare: 0.8))
+        XCTAssertNil(SpeedRamp(lengths: [100, 100], from: 0, low: 2.5, high: 3.1))
         // Carrying on near the end: what's left is short.
-        XCTAssertNil(SpeedRamp(lengths: Array(repeating: 120, count: 40), from: 36, speed: 2.6, startShare: 0.8))
-        XCTAssertNil(SpeedRamp(lengths: [], from: 0, speed: 2.6, startShare: 0.8))
+        XCTAssertNil(SpeedRamp(lengths: Array(repeating: 120, count: 40), from: 36, low: 2.5, high: 3.1))
+        XCTAssertNil(SpeedRamp(lengths: [], from: 0, low: 2.5, high: 3.1))
     }
 
     func testStartsWhereTheReadingCarriesOn() {
-        let ramp = SpeedRamp(lengths: Array(repeating: 200, count: 40), from: 10, speed: 2, startShare: 0.1)!
-        XCTAssertEqual(ramp.share(at: 10), SpeedRamp.startShares.lowerBound, accuracy: 0.001)
-        XCTAssertEqual(ramp.share(at: 39), 1, accuracy: 0.001)
+        let ramp = SpeedRamp(lengths: Array(repeating: 200, count: 40), from: 10, low: 2, high: 3)!
+        XCTAssertEqual(ramp.speed(at: 10), 2, accuracy: 0.001)
+        XCTAssertEqual(ramp.speed(at: 39), 3, accuracy: 0.001)
+    }
+
+    func testNeverSlowsDownAndShiftsAsOne() {
+        var ramp = SpeedRamp(lengths: Array(repeating: 200, count: 40), from: 0, low: 3, high: 2.5)!
+        XCTAssertEqual(Set((0..<40).map(ramp.speed)), [2.5])
+        ramp.shift(by: 0.1)
+        XCTAssertEqual(ramp.speed(at: 5), 2.6, accuracy: 0.001)
     }
 }
 

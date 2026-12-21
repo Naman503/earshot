@@ -250,6 +250,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { self?.reader.applyAudioSettings() }
         }.store(in: &bag)
         settings.$speed.dropFirst().debounce(for: .milliseconds(400), scheduler: DispatchQueue.main).sink { [weak self] _ in
+            // Picking a normal speed while a long reading climbs means "use this one".
+            self?.reader.dropEasing()
             self?.reader.speedChanged()
         }.store(in: &bag)
         settings.$slowSpeed.dropFirst().debounce(for: .milliseconds(400), scheduler: DispatchQueue.main).sink { [weak self] _ in
@@ -1447,16 +1449,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             case "--ramp-test":
                 // Muted long reading: logs the speed each sentence was made at,
-                // then switches easing off part-way (this copy only).
+                // then leaves the climb part-way ("--ramp-test=full": climbs to the top).
                 waitForEngine {
                     self.reader.testMuted = true
                     let text = (1...40).map { "Sentence number \($0) is about as long as an ordinary sentence in a reply, so the climb can be measured." }.joined(separator: " ")
                     self.reader.read(text, source: "ramp test")
-                    for k in 1...12 {
+                    for k in 1...(value == "full" ? 25 : 12) {
                         DispatchQueue.main.asyncAfter(deadline: .now() + Double(k) * 2) { Log.write("ramp-test: \(self.reader.debugSpeedState)") }
                     }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 15) { self.reader.dropEasing() }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 25) { self.reader.stop(); Log.write("ramp-test: done") }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 15) { if value != "full" { self.reader.dropEasing() } }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (value == "full" ? 51 : 25)) { self.reader.stop(); Log.write("ramp-test: done") }
                 }
             case "--whats-needed-test":
                 // What "What's needed from me?" would say for the chat in an app's

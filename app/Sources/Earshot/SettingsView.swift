@@ -181,6 +181,15 @@ private struct VoiceTab: View {
     @EnvironmentObject var kokoro: KokoroEngine
     @EnvironmentObject var reader: Reader
 
+    private func climbRow(_ title: String, _ speed: Binding<Double>) -> some View {
+        LabeledContent(title) {
+            HStack {
+                Slider(value: speed, in: 0.7...4.0, step: 0.05)
+                Text(String(format: "%.2f×", speed.wrappedValue)).monospacedDigit().frame(width: 52)
+            }
+        }
+    }
+
     var body: some View {
         Form {
             Picker("Engine", selection: $settings.engine) {
@@ -209,13 +218,9 @@ private struct VoiceTab: View {
                 }
                 Toggle("Speed up gradually in long readings", isOn: $settings.easeLongReadings)
                 if settings.easeLongReadings {
-                    LabeledContent("Start at") {
-                        HStack {
-                            Slider(value: $settings.easeStartShare, in: SpeedRamp.startShares, step: 0.05)
-                            Text(String(format: "%.2f×", settings.speed * settings.easeStartShare)).monospacedDigit().frame(width: 52)
-                        }
-                    }
-                    Text("Readings over \(Int(SpeedRamp.minimumSeconds)) seconds start here and climb to your normal speed over the first \(Int(SpeedRamp.climbSeconds)) seconds. Turn it off for the normal speed from the first word, even in the middle of a reading.")
+                    climbRow("Start at", $settings.easeFrom)
+                    climbRow("Climb to", $settings.easeTo)
+                    Text("Readings over \(Int(SpeedRamp.minimumSeconds)) seconds climb between these speeds over the first \(Int(SpeedRamp.climbSeconds)) seconds, then stay at the top one. Shorter ones use your normal speed. Turn it off for the normal speed always, even in the middle of a reading.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Picker("Hold to speed up", selection: $settings.holdFasterKey) {

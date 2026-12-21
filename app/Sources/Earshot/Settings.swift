@@ -19,10 +19,11 @@ final class Settings: ObservableObject {
     @Published var boostSpeed: Double { didSet { save("boostSpeed", boostSpeed) } }
     /// The speed while the slow-down key is held.
     @Published var slowSpeed: Double { didSet { save("slowSpeed", slowSpeed) } }
-    /// Long readings start a little slower and climb to the normal speed.
+    /// Long readings climb from one speed to another instead of using the normal speed.
     @Published var easeLongReadings: Bool { didSet { save("easeLongReadings", easeLongReadings) } }
-    /// Where that climb starts, as a share of the normal speed.
-    @Published var easeStartShare: Double { didSet { save("easeStartShare", easeStartShare) } }
+    /// Where that climb starts and ends.
+    @Published var easeFrom: Double { didSet { save("easeFrom", easeFrom) } }
+    @Published var easeTo: Double { didSet { save("easeTo", easeTo) } }
     /// Single keys that change speed only while held down.
     @Published var holdFasterKey: HoldKey { didSet { save("holdFasterKey", holdFasterKey.rawValue) } }
     @Published var holdSlowerKey: HoldKey { didSet { save("holdSlowerKey", holdSlowerKey.rawValue) } }
@@ -203,7 +204,8 @@ final class Settings: ObservableObject {
         boostSpeed = d.object(forKey: "boostSpeed") as? Double ?? 3.0
         slowSpeed = d.object(forKey: "slowSpeed") as? Double ?? 1.3
         easeLongReadings = d.object(forKey: "easeLongReadings") as? Bool ?? true
-        easeStartShare = d.object(forKey: "easeStartShare") as? Double ?? 0.8
+        easeFrom = d.object(forKey: "easeFrom") as? Double ?? 2.5
+        easeTo = d.object(forKey: "easeTo") as? Double ?? 3.1
         holdFasterKey = d.string(forKey: "holdFasterKey").flatMap(HoldKey.init) ?? .fn
         holdSlowerKey = d.string(forKey: "holdSlowerKey").flatMap(HoldKey.init) ?? .control
         volume = d.object(forKey: "volume") as? Double ?? 1.0
