@@ -1309,6 +1309,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         }
                     }
                 }
+            case "--one-line-test":
+                // Muted: one short line on a closed output. The voice is often
+                // ready before the earbuds are open; the line must still play.
+                waitForEngine {
+                    self.reader.testMuted = true
+                    let began = Date()
+                    self.reader.debugOpenDelay = 0.7
+                    self.reader.read("Test session, done.", source: "one-line test", quiet: true, onFinish: {
+                        Log.write("one-line-test: played to the end in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+                    })
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                        if self.reader.isActive { Log.write("one-line-test: STUCK, never played") }
+                    }
+                }
             case "--follow-test":
                 // "App|needle": reads nothing aloud. Prepares the reading a tap there would
                 // make and runs every word through the page finder, logging where it fails.

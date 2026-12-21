@@ -415,9 +415,16 @@ final class Reader: ObservableObject {
                 self.audio.playSafely()
             }
             self.fill()
+            // Sentences made while the output was opening are waiting: queue
+            // them now. Nothing else would for a one-line reading, and longer
+            // ones would wait for their next sentence.
+            self.scheduleReady()
         }
         return true
     }
+
+    /// Test only (see `AudioOutput.debugOpenDelay`).
+    var debugOpenDelay: Double { get { audio.debugOpenDelay } set { audio.debugOpenDelay = newValue } }
 
     /// The output was closed when this reading started (see `start`).
     private var freshOutput = true

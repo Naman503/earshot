@@ -237,6 +237,9 @@ final class AudioOutput: ObservableObject {
         try? engine.start()
     }
 
+    /// Test only: earbuds that take this much longer to open.
+    var debugOpenDelay = 0.0
+
     /// Opens `device` without holding up the main thread (Bluetooth earbuds
     /// take up to 2 s to open; waiting for that on the main thread froze the
     /// app), then calls `done` on the main thread.
@@ -246,7 +249,9 @@ final class AudioOutput: ObservableObject {
             return
         }
         openInBackground(device: device)
+        let slow = debugOpenDelay
         openQueue.async {
+            if slow > 0 { Thread.sleep(forTimeInterval: slow) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     do {
