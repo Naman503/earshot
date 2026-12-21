@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import EarshotCore
+import os
 import ScreenCaptureKit
 import Vision
 
@@ -22,6 +23,8 @@ struct Grab {
 protocol WordLocator: AnyObject, Sendable {
     /// `next`: the words spoken right after, to tell apart repeats of a word.
     func locate(_ phrase: String, next: String) -> CGRect?
+    /// The voice skips to another place: look for the next words on the whole page.
+    func expectJump()
     /// Where the last word found is now (after the page scrolled or moved).
     func remeasure() -> CGRect?
     /// The app the words are in (the marker only shows while it's in front).
@@ -440,6 +443,20 @@ final class TextGrabber {
             if skip.contains(r ?? "") { return "" }
             return readingChildren(e, role: r).map { text($0, holds: &holds) }.joined()
         }
+        /// A table, row by row, each value with its column's name.
+        func walkTable(_ table: AXUIElement, rows: [AXUIElement]) {
+            var tapped: Int?
+            let cells = rows.enumerated().map { i, row in
+                var holds = CFEqual(row, el)
+                let texts = children(row).map { text($0, holds: &holds) }
+                if holds, tapped == nil { tapped = i }
+                return texts
+            }
+            for (i, line) in TableSpeech.lines(cells, header: hasColumnNames(table, rows: rows)).enumerated() {
+                if i == tapped, current == nil { current = blocks.count } else if line.isEmpty { continue }
+                blocks.append(line)
+            }
+        }
         func walk(_ e: AXUIElement) {
             guard visited < 12000 else { return }
             visited += 1
@@ -460,6 +477,10 @@ final class TextGrabber {
                 return
             }
             let kids = readingChildren(e, role: r)
+            if r == "AXTable" || r == "AXGrid", !kids.isEmpty, kids.allSatisfy({ role($0) == "AXRow" }) {
+                walkTable(e, rows: kids)
+                return
+            }
             // A block that has its own text runs is one paragraph, whatever
             // inline groups (bold, code, links) sit between those runs.
             let ownText = kids.contains { role($0) == "AXStaticText" && !(string($0, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
@@ -880,8 +901,8 @@ final class TextGrabber {
                 return children(block).filter { item in children(item).first.map { role($0) != "AXButton" } ?? true }
                     .map { text($0) }.filter { !$0.isEmpty }
             case "AXTable":
-                return children(block).filter { role($0) == "AXRow" }
-                    .map { row in children(row).map { text($0) }.filter { !$0.isEmpty }.joined(separator: ", ") }.filter { !$0.isEmpty }
+                let rows = children(block).filter { role($0) == "AXRow" }
+                return TableSpeech.lines(rows.map { children($0).map(text) }, header: hasColumnNames(block, rows: rows)).filter { !$0.isEmpty }
             default:
                 let r = raw(block)
                 return r.isEmpty || isWidget(r) ? [] : [text(block)]
@@ -1598,6 +1619,12 @@ final class TextGrabber {
         return children(el)
     }
 
+    /// The table's first row holds its column names.
+    private func hasColumnNames(_ table: AXUIElement, rows: [AXUIElement]) -> Bool {
+        guard let first = rows.first, let name = (attr(table, "AXColumnHeaderUIElements") as? [AXUIElement])?.first else { return false }
+        return children(first).contains { CFEqual($0, name) }
+    }
+
     private func frame(_ el: AXUIElement) -> CGRect? {
         guard let v = attr(el, "AXFrame") else { return nil }
         var r = CGRect.zero
@@ -1875,6 +1902,10 @@ extension TextGrabber {
 }
 
 
+extension WordLocator {
+    func expectJump() {}
+}
+
 /// Finds spoken words by searching ahead through the text from where the
 /// reading started, then asks the element holding the word for its box.
 /// The text is a run of elements: a native text view is one run; a web page is
@@ -1883,12 +1914,18 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
     struct Run { let element: AXUIElement; let start: Int; let length: Int }
 
     private let grabber: TextGrabber
-    private let load: () -> (runs: [Run], text: String, cursor: Int)?
+    private let readPage: () -> (runs: [Run], text: String, cursor: Int)?
     private var runs: [Run] = []
-    private var text: NSString = ""
-    private var cursor = 0
+    private var finder = WordFinder()
+    private var text: NSString { finder.text }
     private var loaded = false
-    private var found = false
+    /// The page's text is read again when it no longer fits what's said or shown
+    /// (the app rebuilt it), at most this often: walking a long page takes a while.
+    private var loadedAt = Date.distantPast
+    private var reloadWait = TextRunLocator.shortestReloadWait
+    private static let shortestReloadWait: TimeInterval = 0.5, longestReloadWait: TimeInterval = 8
+    /// Misses in a row that suggest the text itself is out of date.
+    private static let missesBeforeReload = 6
     /// Where the last word was found (debug).
     var lastRange: NSRange?
 
@@ -1901,7 +1938,7 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
         self.grabber = grabber
         self.pid = pid
         self.viewport = viewport
-        self.load = load
+        readPage = load
     }
 
     /// Near the bottom (or above the top) of the visible area: ask the app to
@@ -1995,7 +2032,7 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
     var debugRuns: String {
         let v = viewport() ?? .zero
         let shown = runs.filter { r in grabber.elementFrame(r.element).map { v.intersects($0) && $0.minY > v.minY + 100 } ?? false }
-        return "\(runs.count) runs, cursor \(cursor), \(shown.count) on screen:\n" + shown.prefix(25).map { r in
+        return "\(runs.count) runs, cursor \(finder.cursor), \(shown.count) on screen:\n" + shown.prefix(25).map { r in
             "   \(grabber.elementFrame(r.element).map { "\($0)" } ?? "?") “\(text.substring(with: NSRange(location: r.start, length: r.length)).prefix(110))”"
         }.joined(separator: "\n")
     }
@@ -2023,132 +2060,72 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
         return false
     }
 
+    /// Set from the main thread, taken by the next lookup on the finder's queue.
+    private let jump = OSAllocatedUnfairLock(initialState: false)
+    func expectJump() { jump.withLock { $0 = true } }
+
     func locate(_ phrase: String, next: String) -> CGRect? {
-        if !loaded {
-            // Retried on the next word if the page wasn't readable yet (being
-            // rebuilt): a single failed load used to leave the highlight off for
-            // the whole reading.
-            guard let l = load() else { return nil }
-            loaded = true
-            (runs, text, cursor) = (l.runs, l.text as NSString, l.cursor)
-            // A reload mid-reading (the page rebuilt its text): carry on from the
-            // exact text we were just at. Starting again from where the reading
-            // began let a repeated phrase far down the page win, and the
-            // highlight jumped paragraphs ahead.
-            if let anchor = resumeAnchor {
-                resumeAnchor = nil
-                let r = text.range(of: anchor)
-                if r.location != NSNotFound {
-                    cursor = NSMaxRange(r)
-                    found = true
-                    misses = 0
-                }
-            }
+        if jump.withLock({ defer { $0 = false }; return $0 }) { finder.expectJump() }
+        guard loaded || reload(at: finder.cursor) else { return nil }
+        let range = place(phrase, next: next)
+        if let box = range.flatMap(box(for:)) {
+            reloadWait = Self.shortestReloadWait
+            return box
         }
-        let words = phrase.split(whereSeparator: \.isWhitespace).map(String.init)
-        let following = next.split(whereSeparator: \.isWhitespace).map(String.init).prefix(3)
-        guard let first = words.first, let r = place(first, then: Array(words.dropFirst()) + following) else {
-            misses += 1
-            return nil
-        }
-        misses = 0
-        // Evidence for "the highlight ran ahead": a jump well past the last word.
-        if found, r.location > cursor + 150 {
-            Log.write("highlight: jumped \(r.location - cursor) chars ahead to “\(text.substring(with: NSRange(location: r.location, length: min(50, text.length - r.location))))”")
-        }
-        var range = r
-        for w in words.dropFirst() {
-            if let n = find(w, from: NSMaxRange(range), within: 24) { range = NSUnionRange(range, n) }
-        }
-        found = true
-        cursor = NSMaxRange(range)
-        lastRange = range
-        if let b = box(for: range) { return b }
-        // Found in the text but nothing measurable: the page rebuilt those
-        // elements (scrolled, re-rendered). Read it afresh and find the place again.
-        guard !reloading else { return nil }
-        reloading = true
-        defer { reloading = false }
-        // The text just before this word, to find our place again after the reload.
-        let lo = max(0, range.location - 80)
-        let before = text.substring(with: NSRange(location: lo, length: range.location - lo))
-        // Within one text run when that's long enough: a rebuilt page may split
-        // its runs differently, which changes the line breaks between them.
-        let sameRun = before.components(separatedBy: "\n").last ?? before
-        resumeAnchor = sameRun.count >= 20 ? sameRun : before.count >= 20 ? before : nil
-        loaded = false
-        found = false
-        return locate(phrase, next: next)
+        // Not in the text for a while, or in it but nothing to measure: the page
+        // rebuilt its elements (scrolled, re-rendered). Read it afresh and carry on.
+        guard range != nil || finder.misses >= Self.missesBeforeReload,
+              Date().timeIntervalSince(loadedAt) >= reloadWait else { return nil }
+        reloadWait = min(reloadWait * 2, Self.longestReloadWait)
+        guard reload(at: range?.location ?? finder.cursor) else { return nil }
+        return place(phrase, next: next).flatMap(box(for:))
     }
-    private var reloading = false
-    /// Page text just before the current word, carried across a reload.
-    private var resumeAnchor: String?
-    /// Words in a row that couldn't be placed.
-    private var misses = 0
+
+    private func place(_ phrase: String, next: String) -> NSRange? {
+        let from = finder.cursor, following = finder.started
+        guard let range = finder.locate(phrase, next: next) else { return nil }
+        // Evidence for "the highlight ran ahead": a jump well past the last word.
+        if following, abs(range.location - from) > 150 {
+            Log.write("highlight: moved \(range.location - from) chars to “\(text.substring(with: NSRange(location: range.location, length: min(50, text.length - range.location))))”")
+        }
+        lastRange = range
+        return range
+    }
+
+    /// Reads the page's text. A page that isn't readable yet (being rebuilt) is
+    /// tried again on a later word, with the old text kept to find the place.
+    /// Once a word has been found, carries on from `position` in the old text
+    /// (known by the words before it) rather than from the beginning, where a
+    /// repeated phrase could win.
+    private func reload(at position: Int) -> Bool {
+        loadedAt = Date()
+        guard let page = readPage() else { loaded = false; return false }
+        let anchor = finder.started ? anchor(before: position) : nil
+        let jumping = finder.jumped
+        runs = page.runs
+        finder = WordFinder(text: page.text, cursor: page.cursor)
+        if jumping { finder.expectJump() }
+        lastRange = nil
+        loaded = true
+        if let anchor { finder.resume(after: anchor) }
+        return true
+    }
+
+    /// The text just before `cursor`, long enough to be told apart. Within one
+    /// text run when possible: a rebuilt page may split its runs differently.
+    private func anchor(before cursor: Int) -> String? {
+        let lo = max(0, cursor - 80)
+        let before = text.substring(with: NSRange(location: lo, length: cursor - lo))
+        let sameRun = before.components(separatedBy: "\n").last ?? before
+        return [sameRun, before].first { $0.count >= 20 }
+    }
 
     func remeasure() -> CGRect? { lastRange.flatMap { box(for: $0) } }
 
     /// Debug: the page text around the current position.
     var debugContext: String {
-        let lo = max(0, cursor - 60), hi = min(text.length, cursor + 160)
-        return text.substring(with: NSRange(location: lo, length: hi - lo)).replacingOccurrences(of: "\n", with: "⏎") + " (at \(cursor) of \(text.length))"
-    }
-
-    /// Where `word` is on the page: the first place after the cursor that the
-    /// following spoken words also come after, so a common word ("the") never
-    /// jumps ahead to a later line. Close by first, then further, then (for the
-    /// first word of a reading, when paragraphs above were added) behind.
-    private func place(_ word: String, then after: [String]) -> NSRange? {
-        let core = word.trimmingCharacters(in: .punctuationCharacters.union(.symbols))
-        guard !core.isEmpty else { return nil }
-        let from = min(cursor, text.length)
-        let near = NSRange(location: from, length: min(400, text.length - from))
-        let far = NSRange(location: from, length: min(1500, text.length - from))
-        let ahead = NSRange(location: from, length: text.length - from)
-        let behind = NSRange(location: 0, length: from)
-        // (where, search backwards, the next words must follow directly)
-        // Only after several words in a row weren't found (text the voice said
-        // differently, a skipped code line) look further ahead — never on a
-        // single miss, which made the marker jump to a repeated phrase paragraphs on.
-        let lost = misses >= 3
-        let passes: [(NSRange, Bool, Bool)] = found
-            ? [(near, false, true), (NSRange(location: from, length: min(150, text.length - from)), false, false)]
-                + (lost ? [(far, false, true), (NSRange(location: max(0, from - 1500), length: from - max(0, from - 1500)), true, true)] : [])
-            // The first word: right where the tapped text starts, then just
-            // before it, and only then anywhere on the page. Searching the
-            // whole page first let the same phrase in a later message win, and
-            // the highlight started at the bottom.
-            : [(near, false, true), (NSRange(location: max(0, from - 400), length: from - max(0, from - 400)), true, true),
-               (ahead, false, true), (behind, true, true), (near, false, false)]
-        for (window, backwards, strict) in passes {
-            var search = window
-            while search.length > 0, let r = wholeWord(core, in: search, backwards: backwards) {
-                if follows(after, from: NSMaxRange(r), strict: strict) { return r }
-                search = backwards ? NSRange(location: search.location, length: r.location - search.location)
-                                   : NSRange(location: NSMaxRange(r), length: NSMaxRange(search) - NSMaxRange(r))
-            }
-        }
-        // Nothing confirmed: accept only a match right next to where we are.
-        if found, let r = wholeWord(core, in: NSRange(location: from, length: min(40, text.length - from)), backwards: false) { return r }
-        return nil
-    }
-
-    /// Strict: the next words (up to three) come straight after, as a phrase.
-    /// Loose: at least two of them come within the next 60 characters, in order.
-    private func follows(_ words: [String], from start: Int, strict: Bool) -> Bool {
-        let wanted = words.map { $0.trimmingCharacters(in: .punctuationCharacters.union(.symbols)) }.filter { !$0.isEmpty }
-        guard !wanted.isEmpty else { return true }
-        var at = start, hits = 0
-        for w in wanted.prefix(strict ? 3 : 4) {
-            let span = strict ? min(w.utf16.count + 8, text.length - at) : min(60, text.length - at)
-            guard span > 0, let r = wholeWord(w, in: NSRange(location: at, length: span), backwards: false) else {
-                if strict { return false }
-                continue
-            }
-            hits += 1
-            at = NSMaxRange(r)
-        }
-        return strict || hits >= min(2, wanted.count)
+        let lo = max(0, finder.cursor - 60), hi = min(text.length, finder.cursor + 160)
+        return text.substring(with: NSRange(location: lo, length: hi - lo)).replacingOccurrences(of: "\n", with: "⏎") + " (at \(finder.cursor) of \(text.length))"
     }
 
     /// Box of a text range, piece by piece across elements, kept to one line.
@@ -2164,35 +2141,6 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
         }
         guard let first = boxes.first else { return nil }
         return boxes.dropFirst().reduce(first) { acc, b in abs(b.midY - acc.midY) < acc.height * 0.5 ? acc.union(b) : acc }
-    }
-
-    private func find(_ word: String, from: Int, within: Int? = nil) -> NSRange? {
-        let core = word.trimmingCharacters(in: .punctuationCharacters.union(.symbols))
-        guard !core.isEmpty else { return nil }
-        let from = min(from, text.length)
-        let ahead = within ?? (found ? 400 : 2000)
-        if let r = wholeWord(core, in: NSRange(location: from, length: min(ahead, text.length - from)), backwards: false) { return r }
-        // The first word may sit above the start (paragraphs above were added).
-        guard !found, within == nil else { return nil }
-        let back = max(0, from - 30_000)
-        return wholeWord(core, in: NSRange(location: back, length: from - back), backwards: true)
-    }
-
-    private func wholeWord(_ word: String, in range: NSRange, backwards: Bool) -> NSRange? {
-        var search = range
-        let letters = CharacterSet.alphanumerics
-        func isLetter(_ i: Int) -> Bool {
-            guard i >= 0, i < text.length, let u = UnicodeScalar(text.character(at: i)) else { return false }
-            return letters.contains(u)
-        }
-        while search.length > 0 {
-            let r = text.range(of: word, options: backwards ? [.caseInsensitive, .backwards] : .caseInsensitive, range: search)
-            guard r.location != NSNotFound else { return nil }
-            if !isLetter(r.location - 1), !isLetter(NSMaxRange(r)) { return r }
-            search = backwards ? NSRange(location: search.location, length: r.location - search.location)
-                               : NSRange(location: NSMaxRange(r), length: NSMaxRange(search) - NSMaxRange(r))
-        }
-        return nil
     }
 }
 
@@ -2222,28 +2170,37 @@ extension TextGrabber {
             return narrowed.isNull || narrowed.width < 100 ? v : narrowed
         }
         return TextRunLocator(grabber: self, pid: pid, viewport: viewport) { [self] in
-            var runs: [TextRunLocator.Run] = []
-            var text = ""
-            var length = 0
-            var visited = 0
-            func walk(_ e: AXUIElement) {
-                guard visited < 20000 else { return }
-                visited += 1
-                if role(e) == "AXStaticText" {
-                    let v = string(e, kAXValueAttribute) ?? ""
-                    let n = (v as NSString).length
-                    if n > 0 {
-                        runs.append(.init(element: e, start: length, length: n))
-                        text += v + "\n"
-                        length += n + 1
-                    }
-                    return
-                }
-                for c in readingChildren(e, role: role(e)) { walk(c) }
-            }
-            roots.forEach(walk)
-            return runs.isEmpty ? nil : (runs, text, 0)
+            // The message's own elements are gone once the chat redraws it: then
+            // look through the chat's whole column.
+            textRuns(in: roots) ?? column.flatMap { textRuns(in: [$0]) }
         }
+    }
+
+    /// The text pieces inside `roots`, in reading order, and where `start` begins among them.
+    private func textRuns(in roots: [AXUIElement], from start: AXUIElement? = nil) -> (runs: [TextRunLocator.Run], text: String, cursor: Int)? {
+        var runs: [TextRunLocator.Run] = []
+        var text = ""
+        var length = 0
+        var cursor: Int?
+        var visited = 0
+        func walk(_ e: AXUIElement) {
+            guard visited < 20000 else { return }
+            visited += 1
+            if cursor == nil, let start, CFEqual(e, start) { cursor = length }
+            let r = role(e)
+            guard r == "AXStaticText" else {
+                for c in readingChildren(e, role: r) { walk(c) }
+                return
+            }
+            let v = string(e, kAXValueAttribute) ?? ""
+            let n = (v as NSString).length
+            guard n > 0 else { return }
+            runs.append(.init(element: e, start: length, length: n))
+            text += v + "\n"
+            length += n + 1
+        }
+        roots.forEach(walk)
+        return runs.isEmpty ? nil : (runs, text, cursor ?? 0)
     }
 
     /// A web page: the text pieces of the post or message holding the start
@@ -2251,45 +2208,28 @@ extension TextGrabber {
     func webLocator(web: AXUIElement, start marker: CFTypeRef?, element hint: AXUIElement?, wholePage: Bool) -> WordLocator {
         var pid: pid_t = 0
         AXUIElementGetPid(web, &pid)
+        // The area the text was found in the first time. The tapped element can be
+        // gone later (the page rebuilds its text as it scrolls); without this,
+        // the highlight was then lost for the rest of the reading.
+        var area: AXUIElement?
         return TextRunLocator(grabber: self, pid: pid, viewport: { [weak self] in self?.visibleFrame(of: web) }) { [self] in
             let fromMarker = marker.flatMap { paramValue(web, "AXUIElementForTextMarker", $0) }
                 .flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
             // The element tapped decides the area: a paragraph's start position is
             // often reported as the end of the element before it — sometimes the
             // previous reply, whose article then hid everything being read.
-            guard let startEl = hint ?? fromMarker else { return nil }
+            guard let start = hint ?? fromMarker else { return nil }
+            if wholePage { return textRuns(in: [web], from: start) }
             // The area reading covers (the reply, or the whole conversation, as set);
             // failing that, the conversation area — never the whole window, whose
             // sidebar and history used up the walk before the later text.
-            var root = web
-            if !wholePage {
-                // The same area reading uses (Settings: reply, conversation or page).
-                root = readBoundary(of: startEl, scope: readScope) ?? web
-                if CFEqual(root, web), readScope != .page { root = readBoundary(of: startEl, scope: .conversation) ?? web }
+            var root = readBoundary(of: start, scope: readScope)
+            if readScope != .page, root.map({ CFEqual($0, web) }) ?? true { root = readBoundary(of: start, scope: .conversation) }
+            if let root, let page = textRuns(in: [root], from: start) {
+                area = root
+                return page
             }
-            var runs: [TextRunLocator.Run] = []
-            var text = ""
-            var length = 0
-            var cursor: Int?
-            var visited = 0
-            func walk(_ e: AXUIElement) {
-                guard visited < 20000 else { return }
-                visited += 1
-                if cursor == nil, CFEqual(e, startEl) { cursor = length }
-                if role(e) == "AXStaticText" {
-                    let v = string(e, kAXValueAttribute) ?? ""
-                    let n = (v as NSString).length
-                    if n > 0 {
-                        runs.append(.init(element: e, start: length, length: n))
-                        text += v + "\n"
-                        length += n + 1
-                    }
-                    return
-                }
-                for c in readingChildren(e, role: role(e)) { walk(c) }
-            }
-            walk(root)
-            return runs.isEmpty ? nil : (runs, text, cursor ?? 0)
+            return textRuns(in: [area ?? web], from: start)
         }
     }
 

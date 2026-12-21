@@ -143,6 +143,7 @@ private struct HowToTab: View {
                 row(.autoReadToggle, "Keeps reading new text on this page as it appears.")
                 row(.autoReadOnOff, "Stops auto-read everywhere at once, or turns it back on.")
                 row(.readLatestReply, "Reads the final reply of the chat in front, with the highlight. With no chat in front, the most recent finished Claude reply.")
+                row(.whatsNeeded, "Says only the question, decision or step a Claude reply leaves to you, and skips the rest.")
                 row(.playQueue, "Plays the Claude replies that finished while you were elsewhere, oldest first. Press again to skip to the next.")
             }
             Section {
@@ -205,6 +206,17 @@ private struct VoiceTab: View {
                         Slider(value: $settings.slowSpeed, in: 0.7...3.0, step: 0.05)
                         Text(String(format: "%.2f×", settings.slowSpeed)).monospacedDigit().frame(width: 52)
                     }
+                }
+                Toggle("Speed up gradually in long readings", isOn: $settings.easeLongReadings)
+                if settings.easeLongReadings {
+                    LabeledContent("Start at") {
+                        HStack {
+                            Slider(value: $settings.easeStartShare, in: SpeedRamp.startShares, step: 0.05)
+                            Text(String(format: "%.2f×", settings.speed * settings.easeStartShare)).monospacedDigit().frame(width: 52)
+                        }
+                    }
+                    Text("Readings over \(Int(SpeedRamp.minimumSeconds)) seconds start here and climb to your normal speed over the first \(Int(SpeedRamp.climbSeconds)) seconds. Turn it off for the normal speed from the first word, even in the middle of a reading.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Picker("Hold to speed up", selection: $settings.holdFasterKey) {
                     ForEach(HoldKey.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -605,6 +617,17 @@ private struct ShortcutsTab: View {
                 Text("Click a shortcut, then press the new keys. Delete clears it, Esc cancels.").font(.caption)
             }
             Toggle("Esc stops reading (only while reading)", isOn: $settings.escapeStops)
+            Section {
+                Toggle("Earbud buttons and media keys control the reading", isOn: $settings.mediaKeysControl)
+                if settings.mediaKeysControl {
+                    Picker("Next and previous move by", selection: $settings.mediaKeysSkip) {
+                        ForEach(SkipUnit.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                }
+            } footer: {
+                Text("Only while Earshot reads: play/pause pauses it, next skips ahead and previous goes back. Which press does what is set in your earbuds' own app. Music and videos get the buttons back when the reading ends.")
+                    .font(.caption)
+            }
             Button("Restore defaults") { settings.resetShortcuts() }
         }
         .formStyle(.grouped)

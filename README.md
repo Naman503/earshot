@@ -125,6 +125,7 @@ Every shortcut and gesture below is rebindable in Settings.
 | Read the clipboard | ⌃⌥C | |
 | Read the last thing again | ⌃⌥Z | |
 | Read the latest reply in the chat in front | ⌃⌥E | |
+| What's needed from me? (only the question or decision in the latest reply) | ⌃⌥D | |
 | Play the listening queue (again: skip to the next) | ⌃⌥Q | |
 | Auto-read new text on this page (on/off) | ⌃⌥L | |
 | Summarize the page or selection, then offer to read it | ⌃⌥G | 4-finger triple-tap |
@@ -135,6 +136,12 @@ Every shortcut and gesture below is rebindable in Settings.
 **Reading anything.** Text comes from the Accessibility API — including web content in Chromium browsers and Electron apps via text markers, which most readers can't reach — with character-range precision in native text views, and Vision OCR as the fallback for images, PDFs and stubborn apps. Paragraph reach is configurable: just the paragraph, N paragraphs around it, or to the end.
 
 **Speech that keeps up.** The Kokoro engine generates at the voice's natural pace and the app time-stretches it with WSOLA, which preserves consonants that pitch-correcting players smear. In a Whisper transcription test at 2×, mishearing dropped from 21% of words to 8% versus naive speed-up. Sentences are synthesized a few ahead at every speed mode you use, so speed switches are instant and seamless.
+
+**Eases into long readings.** A reading over 45 seconds starts at 80% of your speed and climbs to it over the first 40 seconds, one small step per sentence. Turn it off from the menu, even mid-reading, for your normal speed throughout.
+
+**Earbud controls.** While Earshot reads, your earbuds' buttons (and the keyboard's media keys) control it: play/pause, next to skip a paragraph, previous to go back one. Music and videos get them back when the reading ends.
+
+**Tables you can follow by ear.** Each value is read with its column's name ("Kokoro. Memory: 840 MB."), instead of a run of loose cells.
 
 **Follow along.** Per-word timings from the engine drive a highlight drawn over the page. The spoken line stays at one height (just above the middle by default) while a few lines are read (six by default), then the page eases them up together in one soft glide; scroll yourself and it waits, then glides back. Where it sits, glide time, easing, and an older page-turn style are in Settings. The highlight rides your manual scrolling too, and clicking any word jumps the voice there. OCR readings get a highlight as well.
 
@@ -167,7 +174,7 @@ Every shortcut and gesture below is rebindable in Settings.
 
 ## 🔒 Privacy
 
-Everything runs on your Mac. **No text, audio or telemetry leaves it** — the engine downloads its model once at install and runs offline from then on. Logs stay in `~/Library/Logs/Earshot/earshot.log`.
+Everything runs on your Mac. **No text, audio or telemetry leaves it** — the engine downloads its model once at install and runs offline from then on. Logs stay in `~/Library/Logs/Earshot/` (`earshot.log`, and `earshot.old.log` before it; at most 2 MB each once the first full one is replaced).
 
 ## 🩹 Troubleshooting
 

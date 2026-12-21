@@ -10,7 +10,7 @@ public enum ReadAction: String, CaseIterable, Codable, Sendable, Identifiable {
     /// settings saved with it still load.
     case dictate
     case autoReadOnOff
-    case readLatestReply, playQueue
+    case readLatestReply, whatsNeeded, playQueue
     case slowMode
     case none
 
@@ -47,6 +47,7 @@ public enum ReadAction: String, CaseIterable, Codable, Sendable, Identifiable {
         case .dictate: "Nothing"
         case .autoReadOnOff: "Auto-read: switch on / off everywhere"
         case .readLatestReply: "Read the latest reply in this chat"
+        case .whatsNeeded: "What's needed from me? (just the question or decision)"
         case .playQueue: "Play the listening queue (again: skip to the next)"
         case .none: "Nothing"
         }
@@ -58,6 +59,18 @@ public struct KeyCombo: Codable, Hashable, Sendable {
     public var keyCode: UInt32
     public var modifiers: UInt32
     public init(keyCode: UInt32, modifiers: UInt32) { self.keyCode = keyCode; self.modifiers = modifiers }
+}
+
+/// How far the "next" and "previous" buttons on earbuds move.
+public enum SkipUnit: String, CaseIterable, Codable, Sendable {
+    case paragraph, sentence
+
+    public var title: String {
+        switch self {
+        case .paragraph: "One paragraph"
+        case .sentence: "One sentence"
+        }
+    }
 }
 
 /// Where speech may play.

@@ -72,31 +72,53 @@ public enum SessionTranscript {
     }
 
     /// Markdown as plain lines to speak: no symbols, links as their words,
-    /// table rows as comma lists, code blocks left out.
+    /// table rows with their column names, code blocks left out.
     public static func speakable(_ markdown: String) -> String {
         var out: [String] = []
         var inCode = false
+        var table: [[String]] = []
+        var tableHasHeader = false
+        func endTable() {
+            guard !table.isEmpty else { return }
+            out += TableSpeech.lines(table, header: tableHasHeader).filter { !$0.isEmpty }
+            table = []
+            tableHasHeader = false
+        }
         for raw in markdown.components(separatedBy: "\n") {
-            var line = raw.trimmingCharacters(in: .whitespaces)
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if !inCode, line.hasPrefix("|") {
+                // The rule under the column names (|---|---|).
+                if line.range(of: #"^\|[\s:\-|]+$"#, options: .regularExpression) != nil { tableHasHeader = table.count == 1 }
+                else { table.append(cells(ofRow: line).map(withoutMarks)) }
+                continue
+            }
+            endTable()
             if line.hasPrefix("```") {
                 if !inCode { out.append("(code block)") }
                 inCode.toggle()
                 continue
             }
             if inCode || line.isEmpty { continue }
-            // Table rule lines (|---|---|).
-            if line.range(of: #"^\|?[\s:\-|]+\|[\s:\-|]*$"#, options: .regularExpression) != nil { continue }
-            if line.hasPrefix("|") {
-                line = line.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ", ")
-            }
-            line = line.replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
-            line = line.replacingOccurrences(of: #"^(?:[-*+]|\d+[.)])\s+"#, with: "", options: .regularExpression)
-            line = line.replacingOccurrences(of: #"^>\s?"#, with: "", options: .regularExpression)
-            line = line.replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
-            line = line.replacingOccurrences(of: #"(\*\*|__|\*|`|~~)"#, with: "", options: .regularExpression)
-            if !line.isEmpty { out.append(line) }
+            let plain = withoutMarks(line.replacingOccurrences(of: #"^(?:#{1,6}\s+|(?:[-*+]|\d+[.)])\s+|>\s?)"#, with: "", options: .regularExpression))
+            if !plain.isEmpty { out.append(plain) }
         }
+        endTable()
         return out.joined(separator: "\n")
+    }
+
+    /// A line without link addresses and emphasis marks.
+    private static func withoutMarks(_ line: String) -> String {
+        line.replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"(\*\*|__|\*|`|~~)"#, with: "", options: .regularExpression)
+    }
+
+    /// The cells of a Markdown table row, empty ones included ("\\|" is a bar in the text).
+    private static func cells(ofRow line: String) -> [String] {
+        var row = Substring(line.replacingOccurrences(of: "\\|", with: "\u{1}")).dropFirst()
+        if row.last == "|" { row = row.dropLast() }
+        return row.split(separator: "|", omittingEmptySubsequences: false).map {
+            $0.replacingOccurrences(of: "\u{1}", with: "|").trimmingCharacters(in: .whitespaces)
+        }
     }
 
     /// A session title short enough to say: no emoji, at most `words` words.

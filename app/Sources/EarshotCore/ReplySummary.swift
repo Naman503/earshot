@@ -10,7 +10,10 @@ public enum ReplySummary {
     public struct Reply: Equatable, Sendable {
         public let id: String
         public let text: String
-        public init(id: String, text: String) { self.id = id; self.text = text }
+        /// What it asks of you, when that was asked with a question card or
+        /// the "next step" box rather than in the text.
+        public internal(set) var ask: ReplyAsk?
+        public init(id: String, text: String, ask: ReplyAsk? = nil) { self.id = id; self.text = text; self.ask = ask }
     }
 
     /// Every Claude message with text in a transcript piece: the final reply
@@ -21,37 +24,56 @@ public enum ReplySummary {
         var seen = Set<String>()
         var currentID: String?
         var current: [String] = []
+        // A question card belongs to its own message (or the one before, when
+        // it came without words); the "next step" box to the reply after it.
+        var card: ReplyAsk?
+        var box: (ask: ReplyAsk, id: String)?
         func flush() {
-            if let id = currentID, !current.isEmpty, seen.insert(id).inserted {
-                out.append(Reply(id: id, text: current.joined(separator: "\n\n")))
+            defer { card = nil }
+            guard let id = currentID, !current.isEmpty, seen.insert(id).inserted else {
+                if let card, !out.isEmpty { out[out.count - 1].ask = card }
+                return
             }
+            var reply = Reply(id: id, text: current.joined(separator: "\n\n"), ask: card)
+            if let b = box, b.id != id { reply.ask = reply.ask ?? b.ask; box = nil }
+            out.append(reply)
         }
         var lines = tail.split(separator: "\n", omittingEmptySubsequences: true)
         if partial, !lines.isEmpty { lines.removeFirst() }
         for line in lines {
-            guard line.contains("\"assistant\""), line.contains("\"text\""), let data = line.data(using: .utf8),
+            guard line.contains("\"assistant\""), line.contains("\"text\"") || line.contains("wrap_up\"") || line.contains("\"AskUserQuestion\""),
+                  let data = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   obj["type"] as? String == "assistant", obj["isSidechain"] as? Bool != true,
                   let message = obj["message"] as? [String: Any] else { continue }
             let id = message["id"] as? String ?? obj["uuid"] as? String ?? ""
             if id != currentID { flush(); currentID = id; current = [] }
-            for block in message["content"] as? [[String: Any]] ?? [] where block["type"] as? String == "text" {
-                if let t = block["text"] as? String, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { current.append(t) }
+            for block in message["content"] as? [[String: Any]] ?? [] {
+                if let t = block["text"] as? String, block["type"] as? String == "text" {
+                    if !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { current.append(t) }
+                } else if let name = block["name"] as? String, let input = block["input"] as? [String: Any] {
+                    let ask = ReplyAsk.inToolCall(name: name, input: input)
+                    if name == "AskUserQuestion" { card = ask ?? card }
+                    // The newest box counts, also when it no longer asks anything.
+                    if name.hasSuffix("wrap_up") { box = ask.map { ($0, id) } }
+                }
             }
         }
         flush()
         return out
     }
 
-    /// A run of plain words from the tapped text that is written the same way
+    /// Runs of plain words from the tapped text that are written the same way
     /// in the transcript's JSON (no quotes, dashes or other escaped marks), to
-    /// find an older reply deep in a big file without parsing all of it.
-    public static func searchKey(_ snippet: String) -> String? {
-        let runs = snippet.components(separatedBy: CharacterSet.letters.union(.decimalDigits).union(CharacterSet(charactersIn: " ")).inverted)
+    /// find an older reply deep in a big file without parsing all of it. The
+    /// longest few: one can be split by a mark the window doesn't show (bold, code).
+    public static func searchKeys(_ snippet: String) -> [String] {
+        snippet.components(separatedBy: CharacterSet.letters.union(.decimalDigits).union(CharacterSet(charactersIn: " ")).inverted)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { $0.count >= 18 }
-        guard let best = runs.max(by: { $0.count < $1.count }) else { return nil }
-        return String(best.prefix(60))
+            .sorted { $0.count > $1.count }
+            .prefix(3)
+            .map { String($0.prefix(60)) }
     }
 
     /// Letters and digits only, lowercased: markdown, spacing and quotes differ
@@ -68,7 +90,10 @@ public enum ReplySummary {
         // cut differently on screen.
         let start = key.index(key.startIndex, offsetBy: min(8, key.count / 6))
         let probe = String(key[start...].prefix(80))
+        // A table row is read with its column names, which the reply's own text
+        // has only once, at the top: compare those as they're spoken.
         return replies.reversed().first { normalized($0.text).contains(probe) }
+            ?? replies.reversed().first { $0.text.contains("|") && normalized(SessionTranscript.speakable($0.text)).contains(probe) }
     }
 
     public static let instructions = """

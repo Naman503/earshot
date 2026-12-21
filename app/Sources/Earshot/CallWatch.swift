@@ -14,7 +14,8 @@ final class CallWatch {
     var inCall: Bool { micInUse && !PhoneLink.shared.phoneOnly }
     /// Test only: act as if in a call.
     func debugSet(_ on: Bool) { micInUse = on }
-    /// Runs on the main thread when a call ends.
+    /// Run on the main thread when a call starts / ends.
+    var onStart: [() -> Void] = []
     var onEnd: [() -> Void] = []
     private var timer: Timer?
     private var checking = false
@@ -91,7 +92,7 @@ final class CallWatch {
                     guard now != self.micInUse else { return }
                     self.micInUse = now
                     Log.write(now ? "call: started (an app is using the microphone); staying silent" : "call: ended")
-                    if !now { self.onEnd.forEach { $0() } }
+                    (now ? self.onStart : self.onEnd).forEach { $0() }
                 }
             }
         }

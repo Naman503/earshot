@@ -259,6 +259,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.reader.speedChanged()
         }.store(in: &bag)
 
+        // Off applies at once; on, from the next reading.
+        settings.$easeLongReadings.dropFirst().removeDuplicates().filter { !$0 }.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.reader.dropEasing() }
+        }.store(in: &bag)
+        mediaKeys = MediaKeys(reader: reader, settings: settings)
+
         // Trackpads go away across sleep and when a Magic Trackpad connects.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if !Self.isSecondCopy { self?.restartTrackpad() } }
@@ -284,6 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !AXIsProcessTrusted() { openSettings(tab: .general) }
     }
 
+    private var mediaKeys: MediaKeys?
     private var lastReading = Date()
     private var lastSpaceChange = Date.distantPast
     private var lastGesture = Date.distantPast
@@ -420,6 +427,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .autoReadToggle: pageWatcher.togglePin()
         case .autoReadOnOff: pageWatcher.toggleEnabled()
         case .readLatestReply: readLatestReply()
+        case .whatsNeeded: sayWhatsNeeded()
         case .playQueue: listeningQueue.playOrSkip()
         case .clipboard:
             if let s = NSPasteboard.general.string(forType: .string), !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -645,6 +653,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(menu, "Read the clipboard", .clipboard)
         add(menu, "Summarize this page", .summarize)
         add(menu, "Read the latest reply", .readLatestReply)
+        add(menu, "What's needed from me?", .whatsNeeded)
         let waiting = listeningQueue.waiting
         if !waiting.isEmpty {
             add(menu, "Play listening queue (\(waiting.count))", .playQueue)
@@ -804,28 +813,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         readyCard.show(title: title, detail: key ?? "Finished during your call")
     }
 
-    /// The final reply of the chat in front, with the highlight; with no chat
-    /// in front, the most recent finished Claude reply.
     func previewReadyCard() { readyCard.preview() }
     private var debugSpeakerTest = false
 
-    private func readLatestReply() {
-        func fallback() {
-            guard let f = sessionWatcher.latest else { reader.flash("No reply found here"); return }
-            let text = SessionTranscript.speakable(f.text)
-            listeningQueue.noteUserRead(text)
-            reader.read("\(SessionTranscript.shortName(f.title, words: 6)).\n" + text, source: "latest reply")
-        }
+    /// A finished reply, from the chat in front or the newest Claude session.
+    private struct LatestReply {
+        var text: String
+        /// The session it's from, when it isn't the one in front of you.
+        var session: String?
+        var locator: WordLocator?
+    }
+
+    private func findLatestReply(_ then: @escaping (LatestReply?) -> Void) {
+        let newest = { self.sessionWatcher.latest.map { LatestReply(text: $0.text, session: SessionTranscript.shortName($0.title, words: 6)) } }
         guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-              AXIsProcessTrusted() else { fallback(); return }
-        pageWatcher.latestReply(pid: app.processIdentifier) { [weak self] chat in
-            guard let self else { return }
-            guard let chat, !chat.final.isEmpty else { fallback(); return }
-            let text = TextPrep.clean(chat.final, options: self.settings.textOptions)
-            self.pageWatcher.userRead(text)
-            self.listeningQueue.noteUserRead(text)
-            self.reader.read(text, source: "latest reply", locator: chat.locator)
+              AXIsProcessTrusted() else { then(newest()); return }
+        pageWatcher.latestReply(pid: app.processIdentifier) { chat in
+            guard let chat, !chat.final.isEmpty else { then(newest()); return }
+            then(LatestReply(text: chat.final, locator: chat.locator))
         }
+    }
+
+    /// The final reply of the chat in front, with the highlight; with no chat
+    /// in front, the most recent finished Claude reply.
+    private func readLatestReply() {
+        findLatestReply { [weak self] reply in
+            guard let self else { return }
+            guard let reply else { self.reader.flash("No reply found here"); return }
+            let text = reply.session == nil ? TextPrep.clean(reply.text, options: self.settings.textOptions) : SessionTranscript.speakable(reply.text)
+            if reply.session == nil { self.pageWatcher.userRead(text) }
+            self.listeningQueue.noteUserRead(text)
+            self.reader.read((reply.session.map { "\($0).\n" } ?? "") + text, source: "latest reply", locator: reply.locator)
+        }
+    }
+
+    /// Says only what the latest reply wants from you: its question, or the
+    /// step it leaves to you.
+    private func sayWhatsNeeded() {
+        reader.prepareOutput()
+        findLatestReply { [weak self] reply in
+            guard let self else { return }
+            guard let reply else { self.reader.flash("No reply found here"); return }
+            Task {
+                let (ask, source) = await self.ask(in: reply)
+                Log.write("what's needed: \(ask.map { "\($0.question.count) chars from the \(source)" } ?? "nothing") (\(reply.session ?? "chat in front"))")
+                let name = reply.session.map { "\($0).\n" } ?? ""
+                self.reader.read(name + (ask?.spoken ?? "Nothing needed from you."), source: "what's needed",
+                                 locator: source == .text ? reply.locator : nil)
+            }
+        }
+    }
+
+    private enum AskSource { case card, text }
+
+    /// The window shows a reply without its question card or "next step" box;
+    /// the session's file has those, and the headings as written.
+    private func ask(in reply: LatestReply) async -> (ReplyAsk?, AskSource) {
+        let paragraph = reply.text.components(separatedBy: "\n").first { $0.count >= 40 } ?? reply.text
+        let saved = await ReplySummarizer.findReply(containing: paragraph)
+        if let ask = saved?.ask { return (ask, .card) }
+        return (ReplyAsk.find(in: saved?.text ?? reply.text), .text)
     }
 
     @objc private func pauseAutoRead() {
@@ -857,6 +904,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openInsights() { openSettings(tab: .insights) }
     @objc func openSettingsFromMenu(_ sender: Any?) { openSettings(tab: .howTo) }
 
+    private var settingsRoot: some View {
+        SettingsView()
+            .environmentObject(settings).environmentObject(kokoro).environmentObject(audio).environmentObject(reader)
+            .environmentObject(announcer).environmentObject(pageWatcher)
+            .environmentObject(insights).environmentObject(listeningQueue)
+    }
+
     func openSettings(tab: SettingsTab) {
         SettingsNavigation.shared.tab = tab
         if settingsWindow == nil {
@@ -865,10 +919,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                              backing: .buffered, defer: false)
             w.title = "Earshot Settings"
             w.isReleasedWhenClosed = false
-            w.contentView = NSHostingView(rootView: SettingsView()
-                .environmentObject(settings).environmentObject(kokoro).environmentObject(audio).environmentObject(reader)
-                .environmentObject(announcer).environmentObject(pageWatcher)
-                .environmentObject(insights).environmentObject(listeningQueue))
+            w.contentView = NSHostingView(rootView: settingsRoot)
             w.setContentSize(NSSize(width: 920, height: 680))
             w.center()
             settingsWindow = w
@@ -912,6 +963,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: Debug
+
+    /// Debug: draws a view off screen and saves it as a PNG.
+    private func saveShot(of view: some View, size: NSSize? = nil, to path: String) {
+        let host = NSHostingView(rootView: view)
+        let size = size ?? host.fittingSize
+        host.setFrameSize(size)
+        let w = NSWindow(contentRect: NSRect(origin: CGPoint(x: -20000, y: -20000), size: size),
+                         styleMask: .borderless, backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.appearance = NSAppearance(named: .darkAqua)
+        w.contentView = host
+        w.orderBack(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            defer { w.close() }
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            Log.write("shot: \(size) saved to \(path)")
+        }
+    }
 
     /// --settings=<tab>, --say=<text>, --probe=<unit> (grab at the pointer after 3 s, log it, don't speak).
     private func handleDebugArguments() {
@@ -1309,6 +1380,96 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         }
                     }
                 }
+            case "--finder-test":
+                // Follows a reading through Tests/pages/finder.html in a window behind
+                // the others: straight on, after the page rebuilt its text, and after
+                // skips far ahead and back. Logs the words placed; plays nothing.
+                let w = NSWindow(contentRect: NSRect(x: 40, y: 80, width: 700, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+                w.isReleasedWhenClosed = false
+                let web = WKWebView(frame: w.contentView!.bounds)
+                w.contentView?.addSubview(web)
+                let page = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Tests/pages/finder.html").standardized
+                web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
+                w.orderBack(nil)
+                let grabber = self.grabber
+                DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+                    defer { DispatchQueue.main.async { w.close() } }
+                    let me = ProcessInfo.processInfo.processIdentifier
+                    grabber.enableWebAccessibility(pid: me)
+                    var hit: AXUIElement?
+                    for _ in 0..<6 where hit == nil {
+                        hit = grabber.findText(inApp: "pid:\(me)", needle: "Openingline")
+                        if hit == nil { sleep(1) }
+                    }
+                    guard let el = hit, let g = grabber.grabForTest(el), let finder = g.locator else {
+                        Log.write("finder-test: no page text"); return
+                    }
+                    let lines = (g.text + "\n" + (g.after ?? "")).components(separatedBy: "\n")
+                    Log.write("finder-test: tables read as: \(lines[1...6].joined(separator: " / "))")
+                    func follow(_ name: String, _ range: Range<Int>) {
+                        let words = lines[range].joined(separator: " ").split(separator: " ").map(String.init)
+                        let placed = words.indices.filter { i in
+                            usleep(20_000)
+                            return finder.locate(words[i], next: words[(i + 1)...].prefix(5).joined(separator: " ")) != nil
+                        }.count
+                        Log.write("finder-test: \(name): \(placed) of \(words.count) words placed")
+                    }
+                    follow("straight on", 7..<10)
+                    DispatchQueue.main.sync { web.evaluateJavaScript("rebuild()") }
+                    usleep(600_000)
+                    follow("after a rebuild", 10..<14)
+                    finder.expectJump()
+                    follow("skipped far ahead", 38..<41)
+                    finder.expectJump()
+                    follow("skipped back", 8..<11)
+                    Log.write("finder-test: done")
+                }
+            case "--media-keys-test":
+                // Muted reading that logs its state while media keys are pressed.
+                // Only run it with a script that quits it unless Earshot is the
+                // "now playing" app by then: the presses would reach another app.
+                waitForEngine {
+                    self.reader.testMuted = true
+                    self.reader.testMediaKeys = true
+                    let text = (1...12).map { "Paragraph \($0) has a first sentence. It also has a second one, a little longer than the first." }.joined(separator: "\n")
+                    self.reader.read(text, source: "media keys test")
+                    let steps: [(String, () -> Void)] = [
+                        ("play/pause", { MediaControl.press(.playPause) }), ("play/pause", { MediaControl.press(.playPause) }),
+                        ("next", { MediaControl.press(.next) }), ("previous", { MediaControl.press(.previous) }), ("stop", { self.reader.stop() }),
+                    ]
+                    for (k, step) in steps.enumerated() {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 5 + Double(k) * 1.2) {
+                            Log.write("media-keys-test: before \(step.0): \(self.reader.state), sentence \(self.reader.position)")
+                            step.1()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { Log.write("media-keys-test: after \(step.0): \(self.reader.state), sentence \(self.reader.position)") }
+                        }
+                    }
+                }
+            case "--ramp-test":
+                // Muted long reading: logs the speed each sentence was made at,
+                // then switches easing off part-way (this copy only).
+                waitForEngine {
+                    self.reader.testMuted = true
+                    let text = (1...40).map { "Sentence number \($0) is about as long as an ordinary sentence in a reply, so the climb can be measured." }.joined(separator: " ")
+                    self.reader.read(text, source: "ramp test")
+                    for k in 1...12 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + Double(k) * 2) { Log.write("ramp-test: \(self.reader.debugSpeedState)") }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 15) { self.reader.dropEasing() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 25) { self.reader.stop(); Log.write("ramp-test: done") }
+                }
+            case "--whats-needed-test":
+                // What "What's needed from me?" would say for the chat in an app's
+                // window ("--whats-needed-test=Claude"), without saying it.
+                guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == value }) else { break }
+                let started = Date()
+                pageWatcher.latestReply(pid: app.processIdentifier) { chat in
+                    guard let chat, !chat.final.isEmpty else { Log.write("whats-needed-test: no reply"); return }
+                    Task {
+                        let (ask, source) = await self.ask(in: LatestReply(text: chat.final))
+                        Log.write("whats-needed-test: \(chat.final.count) chars, from the \(source) in \(Int(Date().timeIntervalSince(started) * 1000)) ms: “\(ask?.spoken ?? "nothing")”")
+                    }
+                }
             case "--one-line-test":
                 // Muted: one short line on a closed output. The voice is often
                 // ready before the earbuds are open; the line must still play.
@@ -1434,21 +1595,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "--menu-shot":
                 // Renders the menu-bar popup card to a PNG (layout check).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    let card = NSHostingView(rootView: MenuHeader(reader: self.reader, kokoro: self.kokoro, settings: self.settings,
-                                                                  output: "OnePlus Buds 4").background(Color(red: 0.15, green: 0.15, blue: 0.16)))
-                    card.setFrameSize(card.fittingSize)
-                    let w = NSWindow(contentRect: NSRect(origin: CGPoint(x: -20000, y: -20000), size: card.fittingSize),
-                                     styleMask: .borderless, backing: .buffered, defer: false)
-                    w.appearance = NSAppearance(named: .darkAqua)
-                    w.contentView = card
-                    w.orderBack(nil)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        let rep = card.bitmapImageRepForCachingDisplay(in: card.bounds)!
-                        card.cacheDisplay(in: card.bounds, to: rep)
-                        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: value))
-                        Log.write("menu-shot: \(card.fittingSize) saved \(value)")
-                        w.orderOut(nil)
-                    }
+                    self.saveShot(of: MenuHeader(reader: self.reader, kokoro: self.kokoro, settings: self.settings, output: "OnePlus Buds 4")
+                        .background(Color(red: 0.15, green: 0.15, blue: 0.16)), to: value)
+                }
+            case "--settings-shot":
+                // "voice|/path.png": renders a Settings page to a PNG, off screen.
+                let bits = value.split(separator: "|").map(String.init)
+                guard bits.count == 2, let tab = SettingsTab(rawValue: bits[0]) else { break }
+                SettingsNavigation.shared.tab = tab
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    self.saveShot(of: self.settingsRoot, size: NSSize(width: 860, height: 1600), to: bits[1])
                 }
             case "--demo-record":
                 // Records the README demo into <value>/demo.mov: a styled sample

@@ -19,6 +19,10 @@ final class Settings: ObservableObject {
     @Published var boostSpeed: Double { didSet { save("boostSpeed", boostSpeed) } }
     /// The speed while the slow-down key is held.
     @Published var slowSpeed: Double { didSet { save("slowSpeed", slowSpeed) } }
+    /// Long readings start a little slower and climb to the normal speed.
+    @Published var easeLongReadings: Bool { didSet { save("easeLongReadings", easeLongReadings) } }
+    /// Where that climb starts, as a share of the normal speed.
+    @Published var easeStartShare: Double { didSet { save("easeStartShare", easeStartShare) } }
     /// Single keys that change speed only while held down.
     @Published var holdFasterKey: HoldKey { didSet { save("holdFasterKey", holdFasterKey.rawValue) } }
     @Published var holdSlowerKey: HoldKey { didSet { save("holdSlowerKey", holdSlowerKey.rawValue) } }
@@ -119,6 +123,10 @@ final class Settings: ObservableObject {
     @Published var shortcuts: [ReadAction: KeyCombo] { didSet { saveJSON("shortcuts", shortcuts) } }
     @Published var gestures: [TrackpadTap: ReadAction] { didSet { saveJSON("gestures", gestures.map { GestureEntry(gesture: $0.key, action: $0.value) }) } }
     @Published var gesturesEnabled: Bool { didSet { save("gesturesEnabled", gesturesEnabled) } }
+    /// Earbud buttons and the keyboard's media keys control Earshot while it reads.
+    @Published var mediaKeysControl: Bool { didSet { save("mediaKeysControl", mediaKeysControl) } }
+    /// What their "next" and "previous" move by.
+    @Published var mediaKeysSkip: SkipUnit { didSet { save("mediaKeysSkip", mediaKeysSkip.rawValue) } }
     @Published var escapeStops: Bool { didSet { save("escapeStops", escapeStops) } }
 
     // Notifications
@@ -175,6 +183,7 @@ final class Settings: ObservableObject {
             .boost: KeyCombo(keyCode: UInt32(kVK_ANSI_F), modifiers: ctrlOpt),
             .readLatestReply: KeyCombo(keyCode: UInt32(kVK_ANSI_E), modifiers: ctrlOpt),
             .playQueue: KeyCombo(keyCode: UInt32(kVK_ANSI_Q), modifiers: ctrlOpt),
+            .whatsNeeded: KeyCombo(keyCode: UInt32(kVK_ANSI_D), modifiers: ctrlOpt),
         ]
     }()
 
@@ -193,6 +202,8 @@ final class Settings: ObservableObject {
         speed = d.object(forKey: "speed") as? Double ?? 1.8
         boostSpeed = d.object(forKey: "boostSpeed") as? Double ?? 3.0
         slowSpeed = d.object(forKey: "slowSpeed") as? Double ?? 1.3
+        easeLongReadings = d.object(forKey: "easeLongReadings") as? Bool ?? true
+        easeStartShare = d.object(forKey: "easeStartShare") as? Double ?? 0.8
         holdFasterKey = d.string(forKey: "holdFasterKey").flatMap(HoldKey.init) ?? .fn
         holdSlowerKey = d.string(forKey: "holdSlowerKey").flatMap(HoldKey.init) ?? .control
         volume = d.object(forKey: "volume") as? Double ?? 1.0
@@ -249,6 +260,8 @@ final class Settings: ObservableObject {
         pauseOnDisconnect = d.object(forKey: "pauseOnDisconnect") as? Bool ?? true
         gesturesEnabled = d.object(forKey: "gesturesEnabled") as? Bool ?? true
         escapeStops = d.object(forKey: "escapeStops") as? Bool ?? true
+        mediaKeysControl = d.object(forKey: "mediaKeysControl") as? Bool ?? true
+        mediaKeysSkip = d.string(forKey: "mediaKeysSkip").flatMap(SkipUnit.init) ?? .paragraph
         notificationsEnabled = d.object(forKey: "notificationsEnabled") as? Bool ?? true
         notificationMode = NotificationMode(rawValue: d.string(forKey: "notificationMode") ?? "") ?? .ask
         appModes = Self.loadJSON("appModes", from: d) ?? [:]
@@ -264,11 +277,11 @@ final class Settings: ObservableObject {
         autoReadEnabled = d.object(forKey: "autoReadEnabled") as? Bool ?? true
         autoReadRules = Self.loadJSON("autoReadRules", from: d) ?? AutoReadRule.defaults
         var loaded: [ReadAction: KeyCombo] = Self.loadJSON("shortcuts", from: d) ?? Self.defaultShortcuts
+        loaded[.dictate] = nil  // removed action: its keys are free again
         // Shortcuts added in later versions get their defaults.
         for (action, combo) in Self.defaultShortcuts where loaded[action] == nil && !loaded.values.contains(combo) {
             loaded[action] = combo
         }
-        loaded[.dictate] = nil  // removed action
         shortcuts = loaded
         let entries: [GestureEntry]? = Self.loadJSON("gestures", from: d)
         var g = entries.map { Dictionary($0.map { ($0.gesture, $0.action) }, uniquingKeysWith: { a, _ in a }) } ?? Self.defaultGestures
@@ -322,32 +335,6 @@ final class Settings: ObservableObject {
     private func saveJSON<T: Encodable>(_ key: String, _ value: T) { d.set(try? JSONEncoder().encode(value), forKey: key) }
     private static func loadJSON<T: Decodable>(_ key: String, from d: UserDefaults) -> T? {
         d.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
-    }
-}
-
-enum Log {
-    static let url: URL = {
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Earshot")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("earshot.log")
-    }()
-    private static let queue = DispatchQueue(label: "earshot.log")
-    private static let formatter: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm:ss.SSS"; return f }()
-
-    static func write(_ message: String) {
-        let line = "\(formatter.string(from: Date())) \(message)\n"
-        queue.async {
-            if let h = try? FileHandle(forWritingTo: url) {
-                h.seekToEndOfFile()
-                h.write(line.data(using: .utf8)!)
-                try? h.close()
-            } else {
-                // The folder can be cleaned away while Earshot runs: recreate it,
-                // or every later line is silently lost.
-                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? line.data(using: .utf8)!.write(to: url)
-            }
-        }
     }
 }
 

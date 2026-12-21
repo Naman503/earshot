@@ -47,7 +47,7 @@ public enum ListenKind: String, Codable, CaseIterable, Sendable {
         if ["cue", "sample", "--say"].contains(s) || s.contains("test") { return nil }
         if s.hasPrefix("notification") { return .notification }
         if s == "clipboard" { return .clipboard }
-        if s == "queue" || s == "latest reply" || s == "auto-read reply" { return .claudeReply }
+        if ["queue", "latest reply", "what's needed", "auto-read reply"].contains(s) { return .claudeReply }
         if s.hasPrefix("auto-read summary") || s.hasPrefix("summary") || s == "page after summary" { return .summary }
         if s.hasPrefix("auto-read") { return .autoRead }
         if s == "read again" { return .again }

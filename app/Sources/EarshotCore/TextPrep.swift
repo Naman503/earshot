@@ -165,27 +165,31 @@ public enum TextPrep {
     /// sentences are broken at punctuation so the first audio starts quickly.
     public static func chunks(_ text: String, maxLength: Int = 220, firstMaxLength: Int = 60) -> [String] {
         var out: [String] = []
-        for paragraph in text.components(separatedBy: "\n") where !paragraph.isEmpty {
-            let tokenizer = NLTokenizer(unit: .sentence)
-            tokenizer.string = paragraph
-            tokenizer.enumerateTokens(in: paragraph.startIndex..<paragraph.endIndex) { range, _ in
-                let sentence = paragraph[range].trimmingCharacters(in: .whitespacesAndNewlines)
-                if !sentence.isEmpty {
-                    if out.isEmpty, sentence.count > firstMaxLength, let head = firstPiece(of: sentence, limit: firstMaxLength) {
-                        // Only the very first piece is short (it starts the
-                        // reading); the rest of its sentence goes in one piece,
-                        // so there's just one join.
-                        out.append(head)
-                        let rest = sentence.dropFirst(head.count).drop(while: { $0 == " " })
-                        if !rest.isEmpty { out.append(contentsOf: split(String(rest), limit: maxLength)) }
-                    } else {
-                        out.append(contentsOf: split(sentence, limit: out.isEmpty ? firstMaxLength : maxLength))
-                    }
+        for paragraph in text.components(separatedBy: "\n") {
+            for sentence in sentences(paragraph) {
+                if out.isEmpty, sentence.count > firstMaxLength, let head = firstPiece(of: sentence, limit: firstMaxLength) {
+                    // Only the very first piece is short (it starts the
+                    // reading); the rest of its sentence goes in one piece,
+                    // so there's just one join.
+                    out.append(head)
+                    let rest = sentence.dropFirst(head.count).drop(while: { $0 == " " })
+                    if !rest.isEmpty { out.append(contentsOf: split(String(rest), limit: maxLength)) }
+                } else {
+                    out.append(contentsOf: split(sentence, limit: out.isEmpty ? firstMaxLength : maxLength))
                 }
-                return true
             }
         }
         return out
+    }
+
+    /// The sentences of one paragraph, trimmed.
+    static func sentences(_ paragraph: String) -> [String] {
+        guard !paragraph.isEmpty else { return [] }
+        let tokenizer = NLTokenizer(unit: .sentence)
+        tokenizer.string = paragraph
+        return tokenizer.tokens(for: paragraph.startIndex..<paragraph.endIndex)
+            .map { paragraph[$0].trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
     /// The opening words of a sentence, at most `limit` long, cut where a

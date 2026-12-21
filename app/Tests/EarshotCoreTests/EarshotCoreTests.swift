@@ -550,7 +550,7 @@ final class SessionTranscriptTests: XCTestCase {
 
     func testSpeakableMarkdown() {
         let md = "## Result\n\n**Fixed** the `parser`. See [the PR](https://x.y/1).\n\n| Item | Size |\n|---|---|\n| Logs | 2 GB |\n\n```bash\nrm -rf x\n```\n- one\n2. two"
-        XCTAssertEqual(SessionTranscript.speakable(md), "Result\nFixed the parser. See the PR.\nItem, Size\nLogs, 2 GB\n(code block)\none\ntwo")
+        XCTAssertEqual(SessionTranscript.speakable(md), "Result\nFixed the parser. See the PR.\nItem, Size\nLogs: 2 GB.\n(code block)\none\ntwo")
     }
 
     func testShortName() {

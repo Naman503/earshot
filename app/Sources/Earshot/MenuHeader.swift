@@ -49,6 +49,8 @@ struct MenuHeader: View {
             speedRow("Normal", value: $settings.speed, range: 0.7...4.0)
             speedRow("Boost", value: $settings.boostSpeed, range: 1.0...4.0)
             speedRow("Slow", value: $settings.slowSpeed, range: 0.5...2.0)
+            Toggle("Speed up gradually in long readings", isOn: $settings.easeLongReadings)
+                .font(.caption).toggleStyle(.checkbox).controlSize(.small)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

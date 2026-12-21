@@ -164,15 +164,25 @@ final class MediaControl {
 
     var hasPaused: Bool { !pausedApps.isEmpty }
 
-    /// NX_KEYTYPE_PLAY down + up as system-defined events (needs Accessibility).
+    /// The play/pause key was just pressed by Earshot, for another app's sake.
+    nonisolated static var isPressingKey: Bool { ProcessInfo.processInfo.systemUptime - pressedKeyAt < 0.7 }
+    nonisolated(unsafe) private static var pressedKeyAt: TimeInterval = -1
+
     static func postPlayPause() {
-        let key = 16  // NX_KEYTYPE_PLAY
+        pressedKeyAt = ProcessInfo.processInfo.systemUptime
+        press(.playPause)
+    }
+
+    enum Key: Int { case playPause = 16, next = 17, previous = 18 }  // NX_KEYTYPE_PLAY, _NEXT, _PREVIOUS
+
+    /// A media key down and up, as system-defined events (needs Accessibility).
+    static func press(_ key: Key) {
         for down in [true, false] {
             let flags = down ? 0xA00 : 0xB00
             let event = NSEvent.otherEvent(with: .systemDefined, location: .zero,
                                            modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(flags)),
                                            timestamp: 0, windowNumber: 0, context: nil, subtype: 8,
-                                           data1: (key << 16) | flags, data2: -1)
+                                           data1: (key.rawValue << 16) | flags, data2: -1)
             event?.cgEvent?.post(tap: .cghidEventTap)
         }
     }
