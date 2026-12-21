@@ -1,0 +1,363 @@
+import AppKit
+import AVFoundation
+import EarshotCore
+import Foundation
+import Network
+
+/// Where Earshot's voice is heard while the phone is connected.
+enum AudioFrom: String, CaseIterable {
+    /// On the phone only: the Mac (and earbuds on the Mac) stay silent.
+    case phone
+    /// On the Mac, as without the phone.
+    case mac
+}
+
+/// Sends Earshot's own voice, and where each word is on screen, straight to the
+/// RustDesk Phone app over Tailscale. The phone keeps a small head start and plays it
+/// without RustDesk's gaps, and draws the highlight in step with what it plays.
+///
+/// Who may connect: a Tailscale address that is connected *into* RustDesk's direct-access
+/// port while RustDesk's session window (`--cm`, shown only for a logged-in session) is up.
+/// Checked on connect and every 5 s after. The listener is bound to the Mac's Tailscale
+/// address only.
+final class PhoneLink {
+    static let shared = PhoneLink()
+
+    /// Main thread: connection or mode changed.
+    var onChange: (() -> Void)?
+    /// Main thread: the phone asked for another mode.
+    var onSetMode: ((AudioFrom) -> Void)?
+
+    private final class Client {
+        let connection: NWConnection
+        let ip: String
+        var pending = 0          // bytes handed to the network, not yet sent
+        var skipping = false
+        init(_ c: NWConnection, ip: String) { connection = c; self.ip = ip }
+    }
+
+    /// Network and audio sending (never blocks).
+    private let queue = DispatchQueue(label: "earshot.phone-link", qos: .userInitiated)
+    /// Who-may-connect checks (runs lsof).
+    private let checkQueue = DispatchQueue(label: "earshot.phone-link.check", qos: .utility)
+    private var listener: NWListener?
+    private var boundTo: String?
+    private var clients: [ObjectIdentifier: Client] = [:]
+    private var position: Int64 = 0        // samples sent since the link opened (queue only)
+    private var refusedLogged = Set<String>()
+    private var timers: [DispatchSourceTimer] = []
+
+    private let lock = NSLock()
+    private var connectedCount = 0         // under lock
+    private var sentPosition: Int64 = 0    // under lock: samples rendered so far
+    private var lastTapAt = 0.0            // under lock: when the last block arrived
+    private var mode: AudioFrom = .phone   // under lock
+    private var screenSize = CGSize.zero   // under lock: the main display, in points
+
+    /// More than this waiting for one phone (2 s of audio): skip audio until it catches up.
+    private let skipAbove = 2 * 2 * PhoneLinkWire.rate
+    /// More than this (10 s): the phone stopped reading; drop it.
+    private let dropAbove = 10 * 2 * PhoneLinkWire.rate
+
+    private weak var tapNode: AVAudioNode?
+
+    /// The phone is connected right now.
+    var connected: Bool { lock.withLock { connectedCount > 0 } }
+    /// Earshot should be heard on the phone only (connected and mode is phone).
+    var phoneOnly: Bool { lock.withLock { connectedCount > 0 && mode == .phone } }
+
+    // MARK: Start
+
+    func start(mode: AudioFrom) {
+        let size = { NSScreen.screens.first?.frame.size ?? .zero }
+        lock.withLock { self.mode = mode; self.screenSize = size() }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            self?.lock.withLock { self?.screenSize = size() }
+        }
+        queue.async { self.bindIfNeeded() }
+        every(30, on: queue) { self.bindIfNeeded() }          // Tailscale up later, or a new address
+        every(2, on: queue) { self.broadcast(PhoneLinkWire.frame("P", Data())) }  // keeps quiet links open
+        every(5, on: checkQueue) { self.recheckClients() }
+    }
+
+    private func every(_ seconds: Double, on q: DispatchQueue, _ work: @escaping () -> Void) {
+        let t = DispatchSource.makeTimerSource(queue: q)
+        t.schedule(deadline: .now() + seconds, repeating: seconds)
+        t.setEventHandler(handler: work)
+        t.resume()
+        timers.append(t)
+    }
+
+    func setMode(_ mode: AudioFrom) {
+        let changed = lock.withLock { () -> Bool in
+            defer { self.mode = mode }
+            return self.mode != mode
+        }
+        guard changed else { return }
+        queue.async { self.broadcast(PhoneLinkWire.json("M", ["audioFrom": mode.rawValue])) }
+        DispatchQueue.main.async { self.onChange?() }
+    }
+
+    private func bindIfNeeded() {
+        let ip = Self.tailscaleAddress()
+        guard ip != boundTo || listener == nil else { return }
+        listener?.cancel()
+        listener = nil
+        boundTo = ip
+        guard let ip, let host = IPv4Address(ip), let port = NWEndpoint.Port(rawValue: PhoneLinkWire.port) else { return }
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 4
+        tcp.keepaliveInterval = 2
+        tcp.keepaliveCount = 3
+        let params = NWParameters(tls: nil, tcp: tcp)
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(host), port: port)
+        params.allowLocalEndpointReuse = true
+        do {
+            let l = try NWListener(using: params)
+            l.newConnectionHandler = { [weak self] c in self?.screen(c) }
+            l.stateUpdateHandler = { [weak self, weak l] state in
+                switch state {
+                case .ready: Log.write("phone link: listening on \(ip):\(PhoneLinkWire.port) (Tailscale only)")
+                case .failed(let e):
+                    Log.write("phone link: listener failed (\(e)); retrying in 30 s")
+                    l?.cancel()
+                    if self?.listener === l { self?.listener = nil }
+                case .cancelled:
+                    if self?.listener === l { self?.listener = nil }
+                default: break
+                }
+            }
+            l.start(queue: queue)
+            listener = l
+        } catch {
+            Log.write("phone link: can't listen on \(ip) (\(error))")
+        }
+    }
+
+    // MARK: Who may connect
+
+    /// Tailscale addresses connected into RustDesk's direct-access port during a
+    /// logged-in RustDesk session. Slow (runs lsof): checkQueue only.
+    private static func allowedPeers() -> Set<String> {
+        guard PhoneMode.remoteSessionActive else { return [] }
+        return PhoneLinkWire.rustDeskPeers(lsofOutput: lsofRustDesk())
+    }
+
+    private static func ipOf(_ c: NWConnection) -> String? {
+        guard case let .hostPort(host, _) = c.endpoint else { return nil }
+        var ip = "\(host)"
+        if let pct = ip.firstIndex(of: "%") { ip = String(ip[..<pct]) }
+        return ip
+    }
+
+    /// Checks a new connection off the audio queue, then takes it on if allowed.
+    private func screen(_ c: NWConnection) {
+        guard let ip = Self.ipOf(c) else { c.cancel(); return }
+        checkQueue.async {
+            let peers = Self.allowedPeers()
+            self.queue.async {
+                guard peers.contains(ip) else {
+                    if self.refusedLogged.insert(ip).inserted {
+                        Log.write("phone link: refused \(ip) (not the phone of an open RustDesk session)")
+                    }
+                    c.cancel()
+                    return
+                }
+                self.accept(c, ip: ip)
+            }
+        }
+    }
+
+    /// Every 5 s: a phone whose RustDesk session ended is dropped.
+    private func recheckClients() {
+        let ips = queue.sync { Set(clients.values.map(\.ip)) }
+        guard !ips.isEmpty else { return }
+        let peers = Self.allowedPeers()
+        let gone = ips.subtracting(peers)
+        guard !gone.isEmpty else { return }
+        queue.async {
+            for c in self.clients.values where gone.contains(c.ip) {
+                Log.write("phone link: \(c.ip) left RustDesk; closing its link")
+                c.connection.cancel()
+            }
+        }
+    }
+
+    // MARK: Connections
+
+    private func accept(_ c: NWConnection, ip: String) {
+        let id = ObjectIdentifier(c)
+        let client = Client(c, ip: ip)
+        var parser = PhoneLinkWire.Parser()
+        c.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                self.clients[id] = client
+                self.countChanged()
+                let (screen, mode) = self.lock.withLock { (self.screenSize, self.mode) }
+                self.send(PhoneLinkWire.json("H", ["v": 1, "rate": PhoneLinkWire.rate, "channels": 1,
+                                                    "screenW": screen.width, "screenH": screen.height,
+                                                    "audioFrom": mode.rawValue]), to: client)
+                Log.write("phone link: \(ip) connected")
+            case .failed, .cancelled:
+                if self.clients.removeValue(forKey: id) != nil {
+                    Log.write("phone link: \(ip) disconnected")
+                    self.countChanged()
+                }
+            default: break
+            }
+        }
+        func receive() {
+            c.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, done, error in
+                guard let self else { return }
+                if let data, !data.isEmpty {
+                    do {
+                        for f in try parser.feed(data) { self.handle(f.type, f.payload) }
+                    } catch {
+                        Log.write("phone link: bad data from \(ip); closing")
+                        c.cancel(); return
+                    }
+                }
+                if done || error != nil { c.cancel(); return }
+                receive()
+            }
+        }
+        receive()
+        c.start(queue: queue)
+    }
+
+    private func handle(_ type: Character, _ payload: Data) {
+        guard type == "S",
+              let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+              let raw = obj["audioFrom"] as? String, let mode = AudioFrom(rawValue: raw) else { return }
+        DispatchQueue.main.async { self.onSetMode?(mode) }
+    }
+
+    private func countChanged() {
+        lock.withLock { connectedCount = clients.count }
+        DispatchQueue.main.async { self.onChange?() }
+    }
+
+    /// Queue only. Keeps count of what hasn't gone out yet, so a phone that stops
+    /// reading can't make the Mac hold more and more audio.
+    private func send(_ data: Data, to client: Client) {
+        client.pending += data.count
+        if client.pending > dropAbove {
+            Log.write("phone link: \(client.ip) stopped reading; closing its link")
+            client.connection.cancel()
+            return
+        }
+        client.connection.send(content: data, completion: .contentProcessed { [weak self] error in
+            self?.queue.async { client.pending -= data.count }
+            if error != nil { client.connection.cancel() }
+        })
+    }
+
+    private func broadcast(_ data: Data, isAudio: Bool = false) {
+        for c in clients.values {
+            if isAudio {
+                // Behind by more than 2 s: skip audio (the phone catches up) rather than queue it.
+                if c.pending > skipAbove {
+                    if !c.skipping { c.skipping = true; Log.write("phone link: \(c.ip) is behind; skipping audio") }
+                    continue
+                }
+                c.skipping = false
+            }
+            send(data, to: c)
+        }
+    }
+
+    // MARK: Audio and words
+
+    /// Taps Earshot's finished sound (after speed and limiter, before the Mac's volume).
+    /// Main thread.
+    func attach(to node: AVAudioNode) {
+        tapNode?.removeTap(onBus: 0)
+        tapNode = node
+        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+            guard let self, let ch = buffer.floatChannelData else { return }
+            let n = Int(buffer.frameLength)
+            guard n > 0 else { return }
+            // Copy now: the buffer is reused once this returns.
+            let samples = Array(UnsafeBufferPointer(start: ch[0], count: n))
+            self.queue.async {
+                let frame = samples.withUnsafeBufferPointer { PhoneLinkWire.audio(position: self.position, samples: $0) }
+                self.position += Int64(n)
+                self.lock.withLock {
+                    self.sentPosition = self.position
+                    self.lastTapAt = CFAbsoluteTimeGetCurrent()
+                }
+                // Only while it's heard on the phone: on the Mac, the phone gets nothing extra.
+                guard !self.clients.isEmpty, self.lock.withLock({ self.mode == .phone }) else { return }
+                self.broadcast(frame, isAudio: true)
+            }
+        }
+    }
+
+    /// The stream position being rendered now (the tap arrives in blocks, so this
+    /// adds the time since the last block, up to one block).
+    private func renderedNow() -> Int64 {
+        lock.withLock {
+            let since = max(0, CFAbsoluteTimeGetCurrent() - lastTapAt)
+            return sentPosition + min(Int64(since * Double(PhoneLinkWire.rate)), 4800)
+        }
+    }
+
+    /// Stream position of what is heard on the Mac now: rendered minus the device's delay.
+    func heardPosition(delay: Double) -> Int64 {
+        max(0, renderedNow() - Int64(max(0, delay) * Double(PhoneLinkWire.rate)))
+    }
+
+    /// Light `rect` once the phone's playback reaches `pos`. Main thread.
+    func word(_ rect: CGRect, at pos: Int64) {
+        guard phoneOnly else { return }
+        let frame = PhoneLinkWire.json("W", ["pos": pos, "x": rect.minX, "y": rect.minY,
+                                             "w": rect.width, "h": rect.height])
+        queue.async { self.broadcast(frame) }
+    }
+
+    /// Reading stopped or jumped: the phone drops what it hasn't played yet, including
+    /// late blocks from before this point.
+    func flush() {
+        guard connected else { return }
+        let pos = renderedNow()
+        queue.async { self.broadcast(PhoneLinkWire.json("F", ["pos": pos])) }
+    }
+
+    // MARK: Helpers
+
+    /// The Mac's Tailscale IPv4 address: 100.64.0.0/10 on a utun (VPN) interface.
+    static func tailscaleAddress() -> String? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return nil }
+        defer { freeifaddrs(list) }
+        var p: UnsafeMutablePointer<ifaddrs>? = first
+        while let a = p {
+            defer { p = a.pointee.ifa_next }
+            guard String(cString: a.pointee.ifa_name).hasPrefix("utun"),
+                  let sa = a.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(cString: host)
+            if PhoneLinkWire.isTailscale(ip) { return ip }
+        }
+        return nil
+    }
+
+    private static func lsofRustDesk() -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        p.arguments = ["-nP", "-a", "-c", "RustDesk", "-iTCP", "-sTCP:ESTABLISHED", "-Fn"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return "" }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    }
+}

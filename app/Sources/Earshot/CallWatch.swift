@@ -8,9 +8,12 @@ import Foundation
 @MainActor
 final class CallWatch {
     static let shared = CallWatch()
-    private(set) var inCall = false
+    private var micInUse = false
+    /// Someone is on a call. Not while Earshot is heard on the phone only: the Mac's
+    /// microphone being in use doesn't reach the phone.
+    var inCall: Bool { micInUse && !PhoneLink.shared.phoneOnly }
     /// Test only: act as if in a call.
-    func debugSet(_ on: Bool) { inCall = on }
+    func debugSet(_ on: Bool) { micInUse = on }
     /// Runs on the main thread when a call ends.
     var onEnd: [() -> Void] = []
     private var timer: Timer?
@@ -85,8 +88,8 @@ final class CallWatch {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.checking = false
-                    guard now != self.inCall else { return }
-                    self.inCall = now
+                    guard now != self.micInUse else { return }
+                    self.micInUse = now
                     Log.write(now ? "call: started (an app is using the microphone); staying silent" : "call: ended")
                     if !now { self.onEnd.forEach { $0() } }
                 }

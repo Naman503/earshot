@@ -632,7 +632,11 @@ final class HUD {
         // Earshot's own windows (tests, the README demo) are right there on screen
         // even when another app is active: never hide their highlight.
         if pid == ProcessInfo.processInfo.processIdentifier { return true }
-        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        let front = NSWorkspace.shared.frontmostApplication
+        // RustDesk's small session window takes the front when the phone connects;
+        // it doesn't cover the page.
+        if front?.bundleIdentifier == PhoneMode.rustDeskBundle { return true }
+        return front?.processIdentifier == pid
     }
 
     /// True once the page scrolled during an OCR reading (boxes are stale).
@@ -641,6 +645,12 @@ final class HUD {
     private func place(_ rect: CGRect) {
         guard !ocrStale else { stats.hidden += 1; return }
         missedSince = nil
+        // The phone draws its own highlight, timed to what it plays.
+        PhoneLink.shared.word(rect, at: reader.phoneWordPos)
+        if PhoneLink.shared.phoneOnly {
+            // Heard on the phone only: a Mac marker would show up late in the video too.
+            stats.placed += 1; marker.hide(); return
+        }
         guard sourceInFront else {
             if stats.hidden == 0 {
                 let front = NSWorkspace.shared.frontmostApplication

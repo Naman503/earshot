@@ -133,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Offer the "Earshot Phone" input for RustDesk (retried when reading starts, if
         // Earshot has no audio process yet).
         if !Self.isSecondCopy { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { PhoneMode.ensureDevice() } }
+        if !Self.isSecondCopy { startPhoneLink() }
         HotKeys.onAction = { [weak self] action in
             guard let self else { return }
             if [.smartRead, .paragraph, .sentence, .fromHere, .section, .visible, .selection, .window, .clipboard, .readAgain, .summarize].contains(action) {
@@ -324,7 +325,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if reader.boosted, Date().timeIntervalSince(boostPressedAt) > 0.45 { reader.setBoost(false) }
     }
 
+    // MARK: Phone link
+
+    private var audioFromSink: AnyCancellable?
+    private var silenceRelease: DispatchWorkItem?
+
+    /// Earshot's voice and highlight straight to the RustDesk Phone app (PhoneLink),
+    /// and the Mac kept silent while it's heard there (MacSilencer).
+    private func startPhoneLink() {
+        MacSilencer.restoreLeftover()
+        let link = PhoneLink.shared
+        link.attach(to: audio.phoneTapNode)
+        link.onSetMode = { [weak self] mode in
+            Log.write("phone link: the phone chose sound on the \(mode.rawValue)")
+            self?.settings.audioFrom = mode
+        }
+        link.onChange = { [weak self] in self?.phoneLinkChanged() }
+        link.start(mode: settings.audioFrom)
+        audioFromSink = settings.$audioFrom.dropFirst().sink { PhoneLink.shared.setMode($0) }
+    }
+
+    private func phoneLinkChanged() {
+        let link = PhoneLink.shared
+        let only = link.phoneOnly
+        audio.setMacMuted(only)
+        silenceRelease?.cancel()
+        silenceRelease = nil
+        if only {
+            MacSilencer.engage()
+        } else if MacSilencer.engaged {
+            // A phone that drops for a moment is back within seconds: wait a little before
+            // the Mac's sound comes back. Choosing "Mac" on purpose applies at once.
+            let wait: Double = link.connected ? 0 : 8
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !PhoneLink.shared.phoneOnly else { return }
+                if !PhoneLink.shared.connected, self.reader.isActive {
+                    Log.write("phone link: the phone left while reading; stopping")
+                    self.reader.stop()
+                }
+                MacSilencer.release()
+            }
+            silenceRelease = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+        }
+    }
+
+
+    @objc private func chooseAudioFrom(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let mode = AudioFrom(rawValue: raw) else { return }
+        settings.audioFrom = mode
+    }
+
     func applicationWillTerminate(_ note: Notification) {
+        MacSilencer.release()
         PhoneMode.teardown()
         reader.stop()
         kokoro.stop()
@@ -623,6 +676,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             pause.target = self
             menu.addItem(pause)
         }
+        // Where the voice is heard while the RustDesk Phone app is connected.
+        let phone = NSMenuItem(title: PhoneLink.shared.connected ? "Phone connected: hear Earshot on" : "When the phone connects, hear Earshot on",
+                               action: nil, keyEquivalent: "")
+        let phoneMenu = NSMenu()
+        for (mode, title) in [(AudioFrom.phone, "The phone only (Mac silent)"), (.mac, "The Mac")] {
+            let i = NSMenuItem(title: title, action: #selector(chooseAudioFrom(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = mode.rawValue
+            i.state = settings.audioFrom == mode ? .on : .off
+            phoneMenu.addItem(i)
+        }
+        phone.submenu = phoneMenu
+        menu.addItem(phone)
         let more = NSMenuItem(title: "More ways to read", action: nil, keyEquivalent: "")
         let moreMenu = NSMenu()
         for action: ReadAction in [.section, .fromHere, .visible, .window] {

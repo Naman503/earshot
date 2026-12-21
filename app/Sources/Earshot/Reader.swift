@@ -434,7 +434,10 @@ final class Reader: ObservableObject {
         scheduleAudioRelease(after: 8)
     }
 
-    func stop(resumeMedia: Bool = true) {
+    /// Where the word being heard now sits in the phone link's stream (set per word).
+    private(set) var phoneWordPos: Int64 = 0
+
+    func stop(resumeMedia: Bool = true, flushPhone: Bool = true) {
         if isActive, !chunks.isEmpty {
             Log.write("read: ended at sentence \(min(index + 1, chunks.count)) of \(chunks.count)\(index >= chunks.count ? " (finished)" : " (stopped)")")
             insights?.end(index: index, speed: speed)
@@ -444,6 +447,8 @@ final class Reader: ObservableObject {
         outputReady = true  // a start still waiting on the output is cancelled
         playToken += 1
         audio.player.stop()
+        // A reading that simply ended: the phone, a little behind, plays its last words.
+        if flushPhone { PhoneLink.shared.flush() }
         kokoro.cancelPending()
         resetTimeline()
         timings = [:]
@@ -835,7 +840,7 @@ final class Reader: ObservableObject {
     private func finishNaturally() {
         let done = onFinish
         onInterrupt = nil
-        stop(resumeMedia: done == nil)
+        stop(resumeMedia: done == nil, flushPhone: false)
         done?()
     }
 
@@ -1043,6 +1048,7 @@ final class Reader: ObservableObject {
     private func restartAt(_ i: Int, on device: OutputDevice?) {
         playToken += 1
         audio.player.stop()
+        PhoneLink.shared.flush()
         resetTimeline()
         if let device {
             try? audio.prepare(device: device)
@@ -1113,6 +1119,8 @@ final class Reader: ObservableObject {
         guard NSMaxRange(w.range) <= text.length else { return }
         // Only redraw the bar per word when it shows the word.
         if settings.highlightWordsInBar { spokenRange = s.chunk == position - 1 ? w.range : nil }
+        // The phone link taps after the effects, so only the device's own delay applies.
+        phoneWordPos = PhoneLink.shared.heardPosition(delay: audio.outputLatency - audio.effectsLatency)
         // Code read fast is shortened, so it can't be followed on the page.
         let isTechnical = s.chunk < technical.count && technical[s.chunk]
         if locator != nil, settings.highlightWords {

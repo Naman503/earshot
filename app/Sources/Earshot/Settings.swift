@@ -100,6 +100,8 @@ final class Settings: ObservableObject {
 
     // Output and media
     @Published var outputPolicy: OutputPolicy { didSet { save("outputPolicy", outputPolicy.rawValue) } }
+    /// While the RustDesk Phone app is connected: hear Earshot on the phone only, or on the Mac.
+    @Published var audioFrom: AudioFrom { didSet { save("audioFrom", audioFrom.rawValue) } }
     @Published var allowedDeviceUIDs: [String] { didSet { save("allowedDeviceUIDs", allowedDeviceUIDs) } }
     @Published var mediaPolicy: MediaPolicy { didSet { save("mediaPolicy", mediaPolicy.rawValue) } }
     /// How loud other audio stays while ducked (0…1).
@@ -237,6 +239,7 @@ final class Settings: ObservableObject {
         followBlockLines = d.object(forKey: "followBlockLines") as? Int ?? 6
         showHUD = d.object(forKey: "showHUD") as? Bool ?? true
         outputPolicy = OutputPolicy(rawValue: d.string(forKey: "outputPolicy") ?? "") ?? .headphonesOnly
+        audioFrom = AudioFrom(rawValue: d.string(forKey: "audioFrom") ?? "") ?? .phone
         allowedDeviceUIDs = d.stringArray(forKey: "allowedDeviceUIDs") ?? []
         mediaPolicy = MediaPolicy(rawValue: d.string(forKey: "mediaPolicy") ?? "") ?? .duck
         duckLevel = d.object(forKey: "duckLevel") as? Double ?? 0.2

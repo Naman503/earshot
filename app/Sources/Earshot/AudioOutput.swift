@@ -102,6 +102,10 @@ final class AudioOutput: ObservableObject {
         componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_PeakLimiter,
         componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0))
     let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+    /// Earshot's finished sound, before the Mac's mixer: what the phone link sends.
+    var phoneTapNode: AVAudioNode { limiter }
+    /// Phone only: nothing reaches the Mac's output (the phone link taps before this).
+    func setMacMuted(_ muted: Bool) { engine.mainMixerNode.outputVolume = muted ? 0 : 1 }
     private(set) var currentDevice: AudioDeviceID = 0
     /// When the output stream last opened (earbuds wake up during the first moments).
     private(set) var openedAt = Date.distantPast
@@ -156,9 +160,9 @@ final class AudioOutput: ObservableObject {
     /// other allowed device that is connected. Nil means stay quiet.
     func target(settings: Settings) -> OutputDevice? {
         refreshDevices()
-        // Phone listening through RustDesk: the Earshot Phone tap mutes the Mac and sends
-        // Earshot to the phone, so any real output will do (the Mac's own first).
-        if PhoneMode.phoneListening,
+        // Heard on the phone only: Earshot's sound goes over the phone link and the Mac's
+        // mixer is at zero, so any real output will do (the Mac's own first).
+        if PhoneLink.shared.phoneOnly || PhoneMode.phoneListening,
            let out = devices.first(where: { $0.isBuiltIn }) ?? devices.first(where: { $0.transport != kAudioDeviceTransportTypeVirtual && $0.transport != kAudioDeviceTransportTypeAggregate }) {
             if !lastWasPhone { Log.write("audio: phone listening, speaking to the phone only (Mac muted)") }
             lastWasPhone = true
