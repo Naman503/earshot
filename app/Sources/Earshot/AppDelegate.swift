@@ -787,7 +787,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let claudeInFront = NSWorkspace.shared.frontmostApplication?.localizedName == "Claude"
         // The name is said at most once in five minutes per session.
         guard settings.sessionDoneCue == "speak", !spokeRecently, !reader.isActive, !claudeInFront, reader.canPlayNow else { return }
-        reader.read("\(name), done.", source: "cue", quiet: true)
+        Task {
+            guard !(await MediaControl.otherMediaAudible()), !reader.isActive else { return }
+            reader.read("\(name), done.", source: "cue", quiet: true)
+        }
     }
 
     /// After a call: one silent card for what finished during it.

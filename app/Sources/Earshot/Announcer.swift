@@ -38,8 +38,14 @@ final class Announcer: ObservableObject {
             Log.write("announce: on a call, skipping \(note.app)")
             return
         }
-        queue.append(note)
-        drain()
+        Task {
+            if await MediaControl.otherMediaAudible() {
+                Log.write("announce: media playing, skipping \(note.app) (still in the history)")
+                return
+            }
+            queue.append(note)
+            drain()
+        }
     }
 
     /// Hotkey / gesture: answer a pending prompt with yes, or read the latest notification.

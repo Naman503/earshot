@@ -91,6 +91,16 @@ final class MediaControl {
         return candidates.map(\.id)
     }
 
+    /// A video or music is audibly playing in another app (checked off the
+    /// main thread: listening takes ~0.15 s). Things Earshot says on its own
+    /// (session done, notifications) stay silent then: talking over a video
+    /// and turning it down was disturbing.
+    static func otherMediaAudible() async -> Bool {
+        let apps = await Task.detached { audibleApps() }.value
+        if !apps.isEmpty { Log.write("media: \(apps.joined(separator: ", ")) is playing — staying silent, card only") }
+        return !apps.isEmpty
+    }
+
     /// Whether a process sending audio is a media player that answers play/pause.
     /// System sounds don't: the notification chime (reported as a bare
     /// "systemsoundserverd") once counted as "playing", so the play/pause key
