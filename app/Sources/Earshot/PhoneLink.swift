@@ -17,8 +17,9 @@ enum AudioFrom: String, CaseIterable {
 /// without RustDesk's gaps, and draws the highlight in step with what it plays.
 ///
 /// Who may connect: a Tailscale address that is connected *into* RustDesk's direct-access
-/// port while RustDesk's session window (`--cm`, shown only for a logged-in session) is up.
-/// Checked on connect and every 5 s after. The listener is bound to the Mac's Tailscale
+/// port while RustDesk's session window (`--cm`, shown only for a logged-in session) is up,
+/// and that Tailscale identifies as a phone on this Mac's own account (so other devices,
+/// servers and shared-in nodes are refused). Checked on connect and every 5 s after. The listener is bound to the Mac's Tailscale
 /// address only.
 final class PhoneLink {
     static let shared = PhoneLink()
@@ -140,10 +141,54 @@ final class PhoneLink {
     // MARK: Who may connect
 
     /// Tailscale addresses connected into RustDesk's direct-access port during a
-    /// logged-in RustDesk session. Slow (runs lsof): checkQueue only.
+    /// logged-in RustDesk session, that Tailscale says are a phone (Android/iOS) on this
+    /// Mac's own Tailscale account and not a tagged device. Slow (runs lsof and
+    /// tailscale): checkQueue only.
     private static func allowedPeers() -> Set<String> {
         guard PhoneMode.remoteSessionActive else { return [] }
-        return PhoneLinkWire.rustDeskPeers(lsofOutput: lsofRustDesk())
+        return PhoneLinkWire.rustDeskPeers(lsofOutput: lsofRustDesk()).filter(isOwnPhone)
+    }
+
+    private static var ownLogin: String?
+    private static var phoneVerdicts: [String: (ok: Bool, at: Date)] = [:]
+
+    /// Asks Tailscale who `ip` is (cached for a minute).
+    private static func isOwnPhone(_ ip: String) -> Bool {
+        if let v = phoneVerdicts[ip], Date().timeIntervalSince(v.at) < 60 { return v.ok }
+        if ownLogin == nil,
+           let status = tailscaleJSON(["status", "--json"]),
+           let selfNode = status["Self"] as? [String: Any], let uid = selfNode["UserID"] as? NSNumber,
+           let users = status["User"] as? [String: Any], let me = users[uid.stringValue] as? [String: Any] {
+            ownLogin = me["LoginName"] as? String
+        }
+        var ok = false
+        var why = "Tailscale couldn't say who it is"
+        if let who = tailscaleJSON(["whois", "--json", ip]),
+           let node = who["Node"] as? [String: Any],
+           let login = (who["UserProfile"] as? [String: Any])?["LoginName"] as? String {
+            let os = ((node["Hostinfo"] as? [String: Any])?["OS"] as? String ?? "").lowercased()
+            let tagged = !((node["Tags"] as? [Any]) ?? []).isEmpty
+            ok = login == ownLogin && !tagged && (os == "android" || os == "ios")
+            why = "\(os) device of \(login)\(tagged ? ", tagged" : "")"
+        }
+        if !ok { Log.write("phone link: \(ip) isn't your phone on Tailscale (\(why))") }
+        phoneVerdicts[ip] = (ok, Date())
+        return ok
+    }
+
+    private static func tailscaleJSON(_ args: [String]) -> [String: Any]? {
+        let candidates = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale"]
+        guard let path = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return nil }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
     private static func ipOf(_ c: NWConnection) -> String? {
