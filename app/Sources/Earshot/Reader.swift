@@ -55,7 +55,7 @@ final class Reader: ObservableObject {
     /// only covers the difference after a speed change, until chunks regenerate.
     private var bakedSpeed = 1.0
     /// Speed each prepared chunk was generated at (Kokoro bakes the speed in).
-    private var bakedFor: [Int: Double] = [:]
+    private var bakedFor: [Int: Pace] = [:]
     enum SpeedMode: CaseIterable { case normal, boost, slow }
     /// Boost (`settings.boostSpeed`) or slow (`settings.slowSpeed`) instead of the normal speed.
     @Published private(set) var speedMode: SpeedMode = .normal
@@ -235,7 +235,7 @@ final class Reader: ObservableObject {
         }
     }
 
-    /// The speed chunk `i` is made at in `mode`. Only the normal speed climbs:
+    /// The speed chunk `i` should be spoken at in `mode`. Only the normal speed climbs:
     /// boost and slow are asked for by hand, so they apply as they are.
     /// Code and commands keep their own, faster speed.
     private func madeSpeed(_ i: Int, _ mode: SpeedMode) -> Double {
@@ -247,6 +247,13 @@ final class Reader: ObservableObject {
         let isTechnical = chunks.count == technical.count && technical.indices.contains(i) && technical[i]
         return isTechnical ? max(base, settings.technicalSpeed) : base
     }
+
+    /// How chunk `i` is spoken in `mode`: gliding from where the one before it ends.
+    private func pace(_ i: Int, _ mode: SpeedMode) -> Pace {
+        Pace.of(i, startingAt: paceStart, targets: chunks.indices.map { madeSpeed($0, mode) }, lengths: chunks.map(\.count))
+    }
+    /// Where this stretch of speech starts: nothing before it to glide from.
+    private var paceStart = 0
 
     /// Leaves the climb: the rest of this reading is at the normal speed.
     func dropEasing() {
@@ -264,7 +271,7 @@ final class Reader: ObservableObject {
         let mapped = TextPrep.pieces(text, technical: settings.technicalText, firstMax: firstPieceMax)
         guard let first = mapped.first else { return }
         let stretch = first.technical ? max(speed, settings.technicalSpeed) : speed  // a climb starts at the normal speed
-        kokoro.prefetch(first.text, voice: voice(for: first.text), stretch: stretch)
+        kokoro.prefetch(first.text, voice: voice(for: first.text), pace: Pace(stretch))
     }
 
     /// Reads `raw` aloud. `quiet` skips the on-screen "connect headphones"
@@ -455,6 +462,7 @@ final class Reader: ObservableObject {
         chunks = parts
         total = parts.count
         index = min(startIndex, parts.count - 1)
+        paceStart = index
         position = index
         currentText = parts[index]
         self.onFinish = onFinish
@@ -806,11 +814,11 @@ final class Reader: ObservableObject {
         scheduledFrames = cursor
         // 3. Everything after: the ready-made versions, or made again.
         for (i, byMode) in versions where i > playing {
-            if let v = byMode[speedMode] { cache[i] = v.buffer; timings[i] = v.timings; bakedFor[i] = madeSpeed(i, speedMode) }
+            if let v = byMode[speedMode] { cache[i] = v.buffer; timings[i] = v.timings; bakedFor[i] = pace(i, speedMode) }
             else { cache[i] = nil; requested.remove(i) }
         }
         for i in cache.keys where i > playing && versions[i] == nil { cache[i] = nil; requested.remove(i) }
-        bakedFor[playing] = madeSpeed(playing, speedMode)
+        bakedFor[playing] = pace(playing, speedMode)
         index = playing
         if sentenceOver {
             cache[playing] = nil
@@ -875,6 +883,7 @@ final class Reader: ObservableObject {
             // Nothing playing yet: make what's next at the new speed.
             cache = [:]
             requested = []
+            paceStart = index
             fill()
             return
         }
@@ -935,6 +944,7 @@ final class Reader: ObservableObject {
             timings[switchChunk] = nil
         }
         index = resumeAt
+        paceStart = resumeAt
         position = min(resumeAt, chunks.count)
         if state != .paused { audio.playSafely() }
         applyAudioSettings()
@@ -944,8 +954,8 @@ final class Reader: ObservableObject {
     /// Debug: playing chunk, player stretch ratio, and the speed it was made at.
     var debugSpeedState: String {
         let head = scheduled.first ?? index
-        return String(format: "chunk %d, mode %@, speed %.2f, made at %.2f, stretch %@, queued %d, delay %d ms",
-                      head, "\(speedMode)", speed, bakedFor[head] ?? -1, audio.stretch.bypass ? "off" : String(format: "%.2f", audio.stretch.rate),
+        return String(format: "chunk %d, mode %@, speed %.2f, made at %.3f→%.3f, stretch %@, queued %d, delay %d ms",
+                      head, "\(speedMode)", speed, bakedFor[head]?.from ?? -1, bakedFor[head]?.to ?? -1, audio.stretch.bypass ? "off" : String(format: "%.2f", audio.stretch.rate),
                       scheduled.count, Int(audio.outputLatency * 1000))
     }
 
@@ -979,18 +989,18 @@ final class Reader: ObservableObject {
             return
         }
         // The other speed modes, made from the same voice pass for instant switches.
-        let modeSpeeds = Dictionary(uniqueKeysWithValues: SpeedMode.allCases.map { ($0, madeSpeed(i, $0)) })
-        let primary = madeSpeed(i, speedMode)
+        let modeSpeeds = Dictionary(uniqueKeysWithValues: SpeedMode.allCases.map { ($0, pace(i, $0)) })
+        let primary = pace(i, speedMode)
         // The first sentence of a reading is made at one speed only, so it
         // starts as fast as possible; every later one comes at all speeds.
-        let also = i == leadInIndex ? [] : Array(Set(modeSpeeds.values.filter { abs($0 - primary) > 0.01 }))
+        let also = i == leadInIndex ? [] : Array(Set(modeSpeeds.values.filter { !$0.isClose(to: primary) }))
         let kokoroSession = usesKokoro
         let leadIn = i == leadInIndex ? (freshOutput ? 0.3 : 0.05) : 0
         let asked = Date()
         Task {
             let result: SpeechAudio?
             if kokoroSession {
-                result = await kokoro.synthesize(text, voice: voice(for: text), stretch: primary, also: also).result.value
+                result = await kokoro.synthesize(text, voice: voice(for: text), pace: primary, also: also).result.value
             } else {
                 result = await apple.synthesize(text, voiceID: settings.appleVoiceID, speed: 1)
             }
@@ -1016,25 +1026,25 @@ final class Reader: ObservableObject {
                 return Version(buffer: buffer, words: words, timings: SpokenWord.grouped(words))
             }
             if let result, let main = version(result) {
-                if kokoroSession, also.isEmpty, modeSpeeds.values.contains(where: { abs($0 - primary) > 0.01 }) {
+                if kokoroSession, also.isEmpty, modeSpeeds.values.contains(where: { !$0.isClose(to: primary) }) {
                     // First sentence: made at one speed to start fast; its other
                     // speeds follow in the background for instant switches.
-                    let others = Array(Set(modeSpeeds.values.filter { abs($0 - primary) > 0.01 }))
+                    let others = Array(Set(modeSpeeds.values.filter { !$0.isClose(to: primary) }))
                     Task {
-                        guard let more = await kokoro.synthesize(text, voice: voice(for: text), stretch: others[0], also: Array(others.dropFirst())).result.value,
+                        guard let more = await kokoro.synthesize(text, voice: voice(for: text), pace: others[0], also: Array(others.dropFirst())).result.value,
                               id == readID, chunks.indices.contains(i), chunks[i] == text else { return }
                         var all = more.alternates
                         all[others[0]] = more
                         for (mode, sp) in modeSpeeds where versions[i]?[mode] == nil && (mode != .normal || normalAsked == normalID) {
-                            if let a = all.first(where: { abs($0.key - sp) < 0.01 })?.value, let v = version(a) { versions[i]?[mode] = v }
+                            if let a = all.first(where: { $0.key.isClose(to: sp) })?.value, let v = version(a) { versions[i]?[mode] = v }
                         }
                     }
                 }
                 if kokoroSession {
                     var byMode: [SpeedMode: Version] = [:]
                     for (mode, sp) in modeSpeeds where mode != .normal || !normalIsOld {
-                        if abs(sp - primary) < 0.01 { byMode[mode] = main }
-                        else if let alt = result.alternates.first(where: { abs($0.key - sp) < 0.01 })?.value { byMode[mode] = version(alt) }
+                        if sp.isClose(to: primary) { byMode[mode] = main }
+                        else if let alt = result.alternates.first(where: { $0.key.isClose(to: sp) })?.value { byMode[mode] = version(alt) }
                     }
                     versions[i] = byMode
                 }
@@ -1042,7 +1052,7 @@ final class Reader: ObservableObject {
                 let use = (kokoroSession ? versions[i]?[speedMode] : nil) ?? main
                 cache[i] = use.buffer
                 timings[i] = use.timings
-                bakedFor[i] = kokoroSession ? (versions[i]?[speedMode] != nil ? modeSpeeds[speedMode] : primary) : 1
+                bakedFor[i] = kokoroSession ? (versions[i]?[speedMode] != nil ? modeSpeeds[speedMode] : primary) : Pace(1)
             } else {
                 failed.insert(i)
                 Log.write("read: chunk \(i) produced no audio")

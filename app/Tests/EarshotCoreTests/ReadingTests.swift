@@ -70,7 +70,8 @@ final class SpeedRampTests: XCTestCase {
         let speeds = (0..<40).map(ramp.speed)
         XCTAssertEqual(speeds[0], 2.7, accuracy: 0.001)
         XCTAssertEqual(speeds, speeds.sorted())
-        XCTAssertLessThan(zip(speeds, speeds.dropFirst()).map { $1 - $0 }.max()!, 0.06)  // no step you'd notice
+        XCTAssertLessThan(zip(speeds, speeds.dropFirst()).map { $1 - $0 }.max()!, 0.02)  // no step you'd notice
+        XCTAssertEqual(speeds[10], 2.84, accuracy: 0.02)  // half a minute in
         XCTAssertEqual(speeds[39], 3.1, accuracy: 0.001)
         XCTAssertEqual(ramp.speed(at: 99), 3.1, accuracy: 0.001)
     }
@@ -84,9 +85,9 @@ final class SpeedRampTests: XCTestCase {
     }
 
     func testStartsWhereTheReadingStarts() {
-        let ramp = SpeedRamp(lengths: Array(repeating: 200, count: 40), from: 10, low: 2, high: 3)
+        let ramp = SpeedRamp(lengths: Array(repeating: 200, count: 40), from: 10, low: 2, high: 2.5)
         XCTAssertEqual(ramp.speed(at: 10), 2, accuracy: 0.001)
-        XCTAssertEqual(ramp.speed(at: 39), 3, accuracy: 0.001)
+        XCTAssertEqual(ramp.speed(at: 39), 2.5, accuracy: 0.001)
         XCTAssertEqual(SpeedRamp(lengths: [5, 5], from: 7, low: 2, high: 3).speed(at: 1), 2)  // out of range: no crash
         XCTAssertEqual(SpeedRamp(lengths: [], from: 0, low: 2, high: 3).speed(at: 0), 1)
     }
@@ -124,18 +125,44 @@ final class SpeedRampTests: XCTestCase {
     }
 
     func testAClimbFollowsItsSettings() {
-        let lengths = [Int](repeating: 100, count: 60)
+        let lengths = [Int](repeating: 100, count: 160)
         let was = SpeedRamp.Ends(normal: 2.7, top: 3.1)
         let ramp = SpeedRamp(lengths: lengths, from: 0, low: 2.7, high: 3.1)
         XCTAssertEqual(ramp.remade(lengths: lengths, at: 8, was: was, now: was), ramp)
         let slower = ramp.remade(lengths: lengths, at: 8, was: was, now: .init(normal: 2.0, top: 3.1))
         XCTAssertEqual(slower.speed(at: 8), 2.0, accuracy: 0.001)
-        XCTAssertEqual(slower.speed(at: 59), 3.1, accuracy: 0.001)
+        XCTAssertEqual(slower.speed(at: 159), 3.1, accuracy: 0.001)
         let higher = ramp.remade(lengths: lengths, at: 8, was: was, now: .init(normal: 2.7, top: 3.5))
         XCTAssertEqual(higher.speed(at: 8), ramp.speed(at: 8), accuracy: 0.001)
-        XCTAssertEqual(higher.speed(at: 59), 3.5, accuracy: 0.001)
-        let lower = ramp.remade(lengths: lengths, at: 59, was: was, now: .init(normal: 2.7, top: 2.9))
-        XCTAssertEqual(lower.speed(at: 59), 2.9, accuracy: 0.001)
+        XCTAssertEqual(higher.speed(at: 159), 3.5, accuracy: 0.001)
+        let lower = ramp.remade(lengths: lengths, at: 159, was: was, now: .init(normal: 2.7, top: 2.9))
+        XCTAssertEqual(lower.speed(at: 159), 2.9, accuracy: 0.001)
+    }
+}
+
+final class PaceTests: XCTestCase {
+    private func paces(_ targets: [Double], _ lengths: [Int], from start: Int = 0) -> [Pace] {
+        targets.indices.map { Pace.of($0, startingAt: start, targets: targets, lengths: lengths) }
+    }
+
+    func testEachSentenceGoesOnFromTheOneBefore() {
+        let p = paces([2.7, 2.7, 3.75, 3.75, 2.7, 2.7], [100, 100, 200, 100, 200, 100])
+        for (a, b) in zip(p, p.dropFirst()) { XCTAssertEqual(a.to, b.from) }
+        XCTAssertEqual(p[1], Pace(2.7))
+        XCTAssertEqual(p[2], Pace(from: 2.7, to: 3.75))
+        XCTAssertEqual(p[4], Pace(from: 3.75, to: 2.7))
+    }
+
+    func testAShortLineEndsPartWay() {
+        let p = paces([2.7, 3.75, 2.7], [100, 40, 100])
+        XCTAssertEqual(p[1].to, 2.7 + 0.5 * 40 / (15 * 3.75), accuracy: 0.001)
+        XCTAssertEqual(p[2], Pace(from: p[1].to, to: 2.7))
+    }
+
+    func testNothingToGlideFromAtTheStart() {
+        XCTAssertEqual(paces([2.7, 3.75, 2.7], [100, 100, 100], from: 1)[1], Pace(3.75))
+        XCTAssertEqual(Pace.of(9, startingAt: 0, targets: [2], lengths: [5]), Pace(2))  // out of range: no crash
+        XCTAssertEqual(Pace.of(0, startingAt: 0, targets: [], lengths: []), Pace(1))
     }
 }
 

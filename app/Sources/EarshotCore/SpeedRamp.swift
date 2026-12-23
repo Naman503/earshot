@@ -6,8 +6,8 @@ import Foundation
 public struct SpeedRamp: Equatable, Sendable {
     /// Readings shorter than this (in seconds of listening) stay at the normal speed.
     public static let minimumSeconds = 45.0
-    /// How long the climb takes.
-    public static let climbSeconds = 40.0
+    /// How much faster each second of listening gets: 0.01× every two seconds.
+    public static let perSecond = 0.005
     /// Characters spoken in a second at 1×.
     static let charactersPerSecond = 15.0
 
@@ -26,7 +26,7 @@ public struct SpeedRamp: Equatable, Sendable {
         var speeds = [Double](repeating: low, count: lengths.count)
         var seconds = 0.0
         for i in max(start, 0)..<max(lengths.count, start, 0) where i < lengths.count {
-            speeds[i] = low + (high - low) * min(seconds / Self.climbSeconds, 1)
+            speeds[i] = min(low + Self.perSecond * seconds, high)
             seconds += Double(lengths[i]) / (Self.charactersPerSecond * speeds[i])
         }
         self.speeds = speeds

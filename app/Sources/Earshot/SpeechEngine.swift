@@ -1,4 +1,5 @@
 import AVFoundation
+import EarshotCore
 import Foundation
 
 /// Mono float32 audio for one chunk of text.
@@ -7,8 +8,8 @@ struct SpeechAudio {
     var sampleRate: Double
     /// When each word is spoken (empty if the engine doesn't say).
     var words: [SpokenWord] = []
-    /// The same speech at other speeds, by speed factor (for instant switches).
-    var alternates: [Double: SpeechAudio] = [:]
+    /// The same speech at other speeds (for instant switches).
+    var alternates: [Pace: SpeechAudio] = [:]
 }
 
 /// A word (or a short word plus the next one) and when it's spoken, in seconds
@@ -182,10 +183,10 @@ final class KokoroEngine: ObservableObject {
     }
 
     /// Asks for audio; the returned id can be cancelled.
-    func synthesize(_ text: String, voice: String, speed: Double = 1, stretch: Double = 1,
-                    also: [Double] = [], keep: Bool = false) -> (id: Int, result: Task<SpeechAudio?, Never>) {
+    func synthesize(_ text: String, voice: String, speed: Double = 1, pace: Pace = Pace(1),
+                    also: [Pace] = [], keep: Bool = false) -> (id: Int, result: Task<SpeechAudio?, Never>) {
         // Made ahead during the double-tap wait: hand that over.
-        if !keep, speed == 1, also.isEmpty, let p = prefetched.removeValue(forKey: Self.key(text, voice, stretch)),
+        if !keep, speed == 1, also.isEmpty, let p = prefetched.removeValue(forKey: Self.key(text, voice, pace)),
            Date().timeIntervalSince(p.at) < 5 {
             Log.write("engine: first piece was made during the tap wait")
             return (p.id, p.task)
@@ -197,7 +198,8 @@ final class KokoroEngine: ObservableObject {
             guard let self, self.status == .ready, keep || id >= self.floor else { return nil }
             let audio = await withCheckedContinuation { c in
                 self.waiting[id] = c
-                self.send(["op": "synth", "id": id, "text": text, "voice": voice, "speed": speed, "stretch": stretch, "also": also, "keep": keep])
+                self.send(["op": "synth", "id": id, "text": text, "voice": voice, "speed": speed, "stretch": [pace.from, pace.to],
+                           "also": also.map { [$0.from, $0.to] }, "keep": keep])
             }
             self.kept.remove(id)
             return audio
@@ -210,15 +212,15 @@ final class KokoroEngine: ObservableObject {
     /// these are kept, and `synthesize` hands one over when it matches.
     private var prefetched: [String: (id: Int, at: Date, task: Task<SpeechAudio?, Never>)] = [:]
     private var kept: Set<Int> = []
-    private static func key(_ text: String, _ voice: String, _ stretch: Double) -> String {
-        "\(voice)|\(String(format: "%.3f", stretch))|\(text)"
+    private static func key(_ text: String, _ voice: String, _ pace: Pace) -> String {
+        "\(voice)|\(String(format: "%.3f-%.3f", pace.from, pace.to))|\(text)"
     }
 
-    func prefetch(_ text: String, voice: String, stretch: Double) {
+    func prefetch(_ text: String, voice: String, pace: Pace) {
         prefetched = prefetched.filter { Date().timeIntervalSince($0.value.at) < 5 }
-        let key = Self.key(text, voice, stretch)
+        let key = Self.key(text, voice, pace)
         guard status == .ready, prefetched[key] == nil else { return }
-        let r = synthesize(text, voice: voice, stretch: stretch, keep: true)
+        let r = synthesize(text, voice: voice, pace: pace, keep: true)
         prefetched[key] = (r.id, Date(), r.result)
     }
 
@@ -284,13 +286,14 @@ final class KokoroEngine: ObservableObject {
                 }
             }
             // One part per speed, their audio back to back in the body.
-            var parts: [(Double, SpeechAudio)] = []
+            var parts: [(Pace, SpeechAudio)] = []
             var offset = 0
             for p in h["parts"] as? [[String: Any]] ?? [] {
                 let n = p["bytes"] as? Int ?? 0
                 guard offset + n <= body.count else { break }
                 let samples = body.subdata(in: offset..<offset + n).withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-                parts.append((p["stretch"] as? Double ?? 1, SpeechAudio(samples: samples, sampleRate: rate, words: words(p["words"]))))
+                let speeds = p["stretch"] as? [Double] ?? []
+                parts.append((Pace(from: speeds.first ?? 1, to: speeds.last ?? 1), SpeechAudio(samples: samples, sampleRate: rate, words: words(p["words"]))))
                 offset += n
             }
             guard var main = parts.first?.1 else {
@@ -298,7 +301,7 @@ final class KokoroEngine: ObservableObject {
                 c.resume(returning: SpeechAudio(samples: samples, sampleRate: rate, words: words(h["words"])))
                 return
             }
-            for (stretch, audio) in parts.dropFirst() { main.alternates[stretch] = audio }
+            for (pace, audio) in parts.dropFirst() { main.alternates[pace] = audio }
             c.resume(returning: main)
         case "error":
             Log.write("engine error: \(Log.error(h["message"] as? String ?? ""))")

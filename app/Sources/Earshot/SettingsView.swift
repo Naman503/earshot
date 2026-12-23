@@ -215,7 +215,7 @@ private struct VoiceTab: View {
                             Text(String(format: "%.2f×", settings.easeTo)).monospacedDigit().frame(width: 52)
                         }
                     }
-                    Text("Readings over \(Int(SpeedRamp.minimumSeconds)) seconds start at your normal speed (\(String(format: "%.2f×", settings.speed)) now), climb to this one over \(Int(SpeedRamp.climbSeconds)) seconds, then stay there. Shorter ones stay at your normal speed, and so do long ones when it's already this fast. Turn it off for the normal speed always, even in the middle of a reading.")
+                    Text("Readings over \(Int(SpeedRamp.minimumSeconds)) seconds start at your normal speed (\(String(format: "%.2f×", settings.speed)) now), climb to this one bit by bit (0.01× every 2 seconds), then stay there. Shorter ones stay at your normal speed, and so do long ones when it's already this fast. Turn it off for the normal speed always, even in the middle of a reading.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Picker("Hold to speed up", selection: $settings.holdFasterKey) {

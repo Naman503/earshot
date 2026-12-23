@@ -1494,10 +1494,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // Muted long reading: logs the speed each sentence was made at,
                 // then leaves the climb part-way ("--ramp-test=full": climbs to the top;
                 // "--ramp-test=changes": the speed settings and keys change on the way;
+                // "--ramp-test=code": with lines of code;
                 // "--ramp-test=edges": quick key presses, and changes during a notification or boost).
                 waitForEngine {
                     self.reader.testMuted = true
-                    let text = (1...40).map { "Sentence number \($0) is about as long as an ordinary sentence in a reply, so the climb can be measured." }.joined(separator: " ")
+                    let text = (1...40).map { "Sentence number \($0) is about as long as an ordinary sentence in a reply, so the climb can be measured."
+                        + (value == "code" && $0 % 4 == 0 ? "\ngit push origin HEAD:dev --force-with-lease --follow-tags --set-upstream --verbose\n" : " ") }.joined()
                     self.settings.speed = 2.7
                     self.settings.easeTo = 3.1
                     self.settings.easeLongReadings = true
