@@ -80,11 +80,11 @@ public enum PhoneInput: Equatable {
 }
 
 /// The number the phone and the Mac both show for a key, so one app's request to control
-/// the Mac can't pass for another's.
+/// the Mac can't pass for another's. The link's nonce makes it a new one on every connection.
 public enum PhoneCode {
-    public static func of(_ key: Data) -> String {
-        let h = SHA256.hash(data: key).prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-        return String(format: "%04d", h % 10000)
+    public static func of(_ key: Data, nonce: Data) -> String {
+        let h = SHA256.hash(data: key + nonce).prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        return String(format: "%06d", h % 1_000_000)
     }
 }
 

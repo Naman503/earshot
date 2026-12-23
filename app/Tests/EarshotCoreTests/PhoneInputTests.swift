@@ -33,9 +33,9 @@ final class PhoneInputTests: XCTestCase {
     }
 
     func testCodeMatchesThePhones() {
-        // The same numbers as EarshotLink.kt works out (SHA-256, first 4 bytes, mod 10000).
-        XCTAssertEqual(PhoneCode.of(Data(repeating: 0, count: 32)), "3181")
-        XCTAssertEqual(PhoneCode.of(Data(0..<32)), "8873")
+        // The same numbers as EarshotLink.kt works out (SHA-256, key then nonce, first 4 bytes, mod 1000000).
+        XCTAssertEqual(PhoneCode.of(Data(repeating: 0, count: 32), nonce: Data(repeating: 1, count: 32)), "258399")
+        XCTAssertEqual(PhoneCode.of(Data(0..<32), nonce: Data(repeating: 0, count: 32)), "849444")
     }
 
     func testFastModePicksASmallPictureThatFitsEveryWindow() {

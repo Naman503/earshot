@@ -25,6 +25,11 @@ final class PhoneControl {
     private var clicks: Int64 = 0, lastClickAt = 0.0
     private var lastClick: (button: PhoneInput.Button, at: CGPoint)?
     private var second = 0.0, count = 0
+    // Any thread, under the lock.
+    private let lock = NSLock()
+    private var generation = 0   // goes up when control ends: what is still queued is dropped
+    private var backlog = 0      // key presses and events queued, not yet posted
+    private static let maxBacklog = 4000
 
     private static let modifiers: [(PhoneInput.Modifier, CGEventFlags, Int)] = [
         (.ctrl, .maskControl, kVK_Control), (.alt, .maskAlternate, kVK_Option),
@@ -32,25 +37,38 @@ final class PhoneControl {
     ]
 
     func post(_ input: PhoneInput) {
+        let letsGo = switch input {
+        case .button(_, down: false, _), .key(_, .up, _): true   // must always work, or a button stays down
+        default: false
+        }
+        let cost = if case .text(let s) = input { PhoneInput.pieces(s).count } else { 1 }
+        let mine: Int? = lock.withLock {
+            guard letsGo || backlog == 0 || backlog + cost <= Self.maxBacklog else { return nil }
+            backlog += cost
+            return generation
+        }
+        guard let mine else { return }
         queue.async {
+            defer { self.lock.withLock { self.backlog -= cost } }
+            guard self.current(mine) else { return }
             // Safety valve: far more than fingers can do.
             let now = CFAbsoluteTimeGetCurrent()
             if now - self.second >= 1 { self.second = now; self.count = 0 }
             self.count += 1
             if self.count > 400 {
                 if self.count == 401 { Log.write("phone control: too many events; dropping the rest of this second") }
-                // Letting go must always work, or a button stays down.
-                switch input {
-                case .button(_, down: false, _), .key(_, .up, _): break
-                default: return
-                }
+                if !letsGo { return }
             }
-            self.now(input)
+            self.now(input, mine)
         }
     }
 
-    /// The phone is gone: let go of whatever it was holding.
+    private func current(_ g: Int) -> Bool { lock.withLock { g == generation } }
+
+    /// The phone is gone or no longer allowed: drop what it still had queued, at once, and
+    /// let go of whatever it was holding.
     func releaseAll() {
+        lock.withLock { generation += 1 }
         queue.async {
             for b in self.held { self.button(b, down: false, []) }
             for k in self.heldKeys { self.key(k, down: false, []) }
@@ -59,7 +77,7 @@ final class PhoneControl {
         }
     }
 
-    private func now(_ input: PhoneInput) {
+    private func now(_ input: PhoneInput, _ mine: Int) {
         switch input {
         case let .move(x, y, ox, oy):
             // A display that just moved (its screen size changed): don't click on another one.
@@ -90,6 +108,7 @@ final class PhoneControl {
             }
         case let .text(s):
             for piece in PhoneInput.pieces(s) {
+                guard current(mine) else { return }
                 switch piece {
                 case "\n": press(CGKeyCode(kVK_Return), [])
                 case "\t": press(CGKeyCode(kVK_Tab), [])

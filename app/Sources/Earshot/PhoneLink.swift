@@ -299,7 +299,9 @@ final class PhoneLink {
             guard let raw = obj["audioFrom"] as? String, let mode = AudioFrom(rawValue: raw) else { return }
             DispatchQueue.main.async { self.onSetMode?(mode) }
         case "C":
+            let had = client.control
             client.control = PhoneKeys.proves(data("proof") ?? Data(), nonce: client.nonce, ip: client.ip) && AXIsProcessTrusted()
+            if had, !client.control { PhoneControl.shared.releaseAll() }
             Log.write("phone control: \(client.control ? "on" : "not allowed yet") for \(client.ip)")
             tellControl(client)
         case "K":
@@ -335,9 +337,10 @@ final class PhoneLink {
         Log.write("phone control: \(client.ip) asks to be allowed")
         // From the run loop, not a queue block: the main queue must keep running meanwhile.
         RunLoop.main.perform {
+            let code = PhoneCode.of(key, nonce: client.nonce)
             let alert = NSAlert()
-            alert.messageText = "Let your phone control this Mac? Its number is \(PhoneCode.of(key))"
-            alert.informativeText = "Taps, typing and desktop switches from the RustDesk Phone app then no longer wait for the picture. Allow this only if you just tapped Fast lane and your phone shows the same number, \(PhoneCode.of(key)). You can undo it in Earshot's menu."
+            alert.messageText = "Let your phone control this Mac? Its number is \(code)"
+            alert.informativeText = "Taps, typing and desktop switches from the RustDesk Phone app then no longer wait for the picture. Allow this only if you just tapped Fast lane and your phone shows the same number, \(code). You can undo it in Earshot's menu."
             let allow = alert.addButton(withTitle: "Allow")
             let no = alert.addButton(withTitle: "Don't Allow")
             allow.keyEquivalent = ""     // a stray Return must not say yes
