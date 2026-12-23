@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 L=~/Library/Logs/Earshot/earshot.log
 MAIN=$(pgrep -x Earshot | head -1)
 B=$(wc -l < "$L")
-open -n build/Earshot.app --args "--autoread-test=$1"
+open -n build/test/Earshot.app --args "--autoread-test=$1"
 for i in $(seq 1 240); do tail -n +$((B+1)) "$L" | grep -q "auto-read-test: finished" && break; sleep 0.5; done
 sleep 0.6
 for p in $(pgrep -x Earshot); do [ "$p" != "$MAIN" ] && kill "$p"; done

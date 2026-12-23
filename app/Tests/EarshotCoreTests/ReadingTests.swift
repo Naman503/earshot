@@ -66,33 +66,97 @@ final class TableSpeechTests: XCTestCase {
 
 final class SpeedRampTests: XCTestCase {
     func testClimbsToTheTopAndStays() {
-        let ramp = SpeedRamp(lengths: Array(repeating: 120, count: 40), from: 0, low: 2.5, high: 3.1)!
+        let ramp = SpeedRamp(lengths: Array(repeating: 120, count: 40), from: 0, low: 2.7, high: 3.1)
         let speeds = (0..<40).map(ramp.speed)
-        XCTAssertEqual(speeds[0], 2.5, accuracy: 0.001)
-        XCTAssertEqual(speeds.last!, 3.1, accuracy: 0.001)
+        XCTAssertEqual(speeds[0], 2.7, accuracy: 0.001)
         XCTAssertEqual(speeds, speeds.sorted())
-        XCTAssertLessThan(zip(speeds.dropFirst(), speeds).map(-).max()!, 0.06)  // no step you'd notice
+        XCTAssertLessThan(zip(speeds, speeds.dropFirst()).map { $1 - $0 }.max()!, 0.06)  // no step you'd notice
+        XCTAssertEqual(speeds[39], 3.1, accuracy: 0.001)
         XCTAssertEqual(ramp.speed(at: 99), 3.1, accuracy: 0.001)
     }
 
-    func testShortReadingsAreLeftAlone() {
-        XCTAssertNil(SpeedRamp(lengths: [100, 100], from: 0, low: 2.5, high: 3.1))
-        // Carrying on near the end: what's left is short.
-        XCTAssertNil(SpeedRamp(lengths: Array(repeating: 120, count: 40), from: 36, low: 2.5, high: 3.1))
-        XCTAssertNil(SpeedRamp(lengths: [], from: 0, low: 2.5, high: 3.1))
+    func testOnlyLongReadingsClimb() {
+        let long = Array(repeating: 120, count: 40)
+        XCTAssertTrue(SpeedRamp.isLong(long, from: 0, at: 2.7))
+        XCTAssertFalse(SpeedRamp.isLong([100, 100], from: 0, at: 2.7))
+        XCTAssertFalse(SpeedRamp.isLong(long, from: 36, at: 2.7))  // carrying on near the end
+        XCTAssertFalse(SpeedRamp.isLong([], from: 0, at: 2.7))
     }
 
-    func testStartsWhereTheReadingCarriesOn() {
-        let ramp = SpeedRamp(lengths: Array(repeating: 200, count: 40), from: 10, low: 2, high: 3)!
+    func testStartsWhereTheReadingStarts() {
+        let ramp = SpeedRamp(lengths: Array(repeating: 200, count: 40), from: 10, low: 2, high: 3)
         XCTAssertEqual(ramp.speed(at: 10), 2, accuracy: 0.001)
         XCTAssertEqual(ramp.speed(at: 39), 3, accuracy: 0.001)
+        XCTAssertEqual(SpeedRamp(lengths: [5, 5], from: 7, low: 2, high: 3).speed(at: 1), 2)  // out of range: no crash
+        XCTAssertEqual(SpeedRamp(lengths: [], from: 0, low: 2, high: 3).speed(at: 0), 1)
     }
 
-    func testNeverSlowsDownAndShiftsAsOne() {
-        var ramp = SpeedRamp(lengths: Array(repeating: 200, count: 40), from: 0, low: 3, high: 2.5)!
-        XCTAssertEqual(Set((0..<40).map(ramp.speed)), [2.5])
-        ramp.shift(by: 0.1)
-        XCTAssertEqual(ramp.speed(at: 5), 2.6, accuracy: 0.001)
+    func testNeverSlowsDown() {
+        let ramp = SpeedRamp(lengths: Array(repeating: 200, count: 40), from: 0, low: 3.3, high: 3.1)
+        XCTAssertEqual(Set((0..<40).map(ramp.speed)), [3.3])
+    }
+
+    private func assertNudge(_ n: SpeedRamp.Nudge, _ normal: Double, _ top: Double, _ heard: Double, line: UInt = #line) {
+        XCTAssertEqual(n.normal, normal, accuracy: 0.001, line: line)
+        XCTAssertEqual(n.top, top, accuracy: 0.001, line: line)
+        XCTAssertEqual(n.heard, heard, accuracy: 0.001, line: line)
+    }
+
+    func testSpeedKeysOnTheWayUpMoveTheNormalSpeed() {
+        assertNudge(SpeedRamp.nudge(normal: 2.7, top: 3.1, heard: 2.85, by: 0.1), 2.8, 3.1, 2.95)
+        assertNudge(SpeedRamp.nudge(normal: 2.7, top: 3.1, heard: 2.85, by: -0.1), 2.6, 3.1, 2.75)
+        assertNudge(SpeedRamp.nudge(normal: 2.7, top: 3.1, heard: 3.05, by: 0.1), 2.8, 3.1, 3.1)
+        assertNudge(SpeedRamp.nudge(normal: 3.05, top: 3.1, heard: 3.05, by: 0.1), 3.15, 3.1, 3.15)  // past the top
+    }
+
+    func testSpeedKeysAtTheTopMoveTheTop() {
+        assertNudge(SpeedRamp.nudge(normal: 2.7, top: 3.1, heard: 3.1, by: 0.1), 2.7, 3.2, 3.2)
+        assertNudge(SpeedRamp.nudge(normal: 2.7, top: 3.1, heard: 3.1, by: -0.1), 2.7, 3.0, 3.0)
+        assertNudge(SpeedRamp.nudge(normal: 3.0, top: 3.05, heard: 3.05, by: -0.1), 2.95, 2.95, 2.95)  // under the normal speed
+        assertNudge(SpeedRamp.nudge(normal: 2.7, top: 2.7, heard: 2.7, by: -0.1), 2.6, 2.6, 2.6)  // stays down
+        assertNudge(SpeedRamp.nudge(normal: 2.7, top: 4.0, heard: 4.0, by: 0.1), 2.7, 4.0, 4.0)
+    }
+
+    func testSpeedKeysWithTheNormalSpeedOverTheTopMoveTheNormalSpeed() {
+        assertNudge(SpeedRamp.nudge(normal: 3.3, top: 3.1, heard: 3.3, by: -0.1), 3.2, 3.1, 3.2)
+        assertNudge(SpeedRamp.nudge(normal: 3.3, top: 3.1, heard: 3.3, by: 0.1), 3.4, 3.1, 3.4)
+        assertNudge(SpeedRamp.nudge(normal: 3.15, top: 3.1, heard: 3.15, by: -0.1), 3.05, 3.05, 3.05)
+    }
+
+    func testAClimbFollowsItsSettings() {
+        let lengths = [Int](repeating: 100, count: 60)
+        let was = SpeedRamp.Ends(normal: 2.7, top: 3.1)
+        let ramp = SpeedRamp(lengths: lengths, from: 0, low: 2.7, high: 3.1)
+        XCTAssertEqual(ramp.remade(lengths: lengths, at: 8, was: was, now: was), ramp)
+        let slower = ramp.remade(lengths: lengths, at: 8, was: was, now: .init(normal: 2.0, top: 3.1))
+        XCTAssertEqual(slower.speed(at: 8), 2.0, accuracy: 0.001)
+        XCTAssertEqual(slower.speed(at: 59), 3.1, accuracy: 0.001)
+        let higher = ramp.remade(lengths: lengths, at: 8, was: was, now: .init(normal: 2.7, top: 3.5))
+        XCTAssertEqual(higher.speed(at: 8), ramp.speed(at: 8), accuracy: 0.001)
+        XCTAssertEqual(higher.speed(at: 59), 3.5, accuracy: 0.001)
+        let lower = ramp.remade(lengths: lengths, at: 59, was: was, now: .init(normal: 2.7, top: 2.9))
+        XCTAssertEqual(lower.speed(at: 59), 2.9, accuracy: 0.001)
+    }
+}
+
+final class LogTextTests: XCTestCase {
+    func testErrorsKeepWhereAndWhatKindButNotTheText() {
+        let raw = """
+        Traceback (most recent call last):
+          File "/x/server.py", line 440, in main
+            speak(text)
+        ValueError: cannot say my secret words
+        KeyError
+        WARNING: Unexpected len(ps) == 600 > 510 and ps == 'maɪ sˈiːkɹət'
+        """
+        XCTAssertEqual(LogText.withoutContent(raw), """
+        Traceback (most recent call last):
+        File "/x/server.py", line 440, in main
+        [11 chars]
+        ValueError: [26 chars]
+        KeyError
+        [65 chars]
+        """)
     }
 }
 

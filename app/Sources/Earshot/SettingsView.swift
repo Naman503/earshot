@@ -181,15 +181,6 @@ private struct VoiceTab: View {
     @EnvironmentObject var kokoro: KokoroEngine
     @EnvironmentObject var reader: Reader
 
-    private func climbRow(_ title: String, _ speed: Binding<Double>) -> some View {
-        LabeledContent(title) {
-            HStack {
-                Slider(value: speed, in: 0.7...4.0, step: 0.05)
-                Text(String(format: "%.2f×", speed.wrappedValue)).monospacedDigit().frame(width: 52)
-            }
-        }
-    }
-
     var body: some View {
         Form {
             Picker("Engine", selection: $settings.engine) {
@@ -218,9 +209,13 @@ private struct VoiceTab: View {
                 }
                 Toggle("Speed up gradually in long readings", isOn: $settings.easeLongReadings)
                 if settings.easeLongReadings {
-                    climbRow("Start at", $settings.easeFrom)
-                    climbRow("Climb to", $settings.easeTo)
-                    Text("Readings over \(Int(SpeedRamp.minimumSeconds)) seconds climb between these speeds over the first \(Int(SpeedRamp.climbSeconds)) seconds, then stay at the top one. Shorter ones use your normal speed. Turn it off for the normal speed always, even in the middle of a reading.")
+                    LabeledContent("Climb to") {
+                        HStack {
+                            Slider(value: $settings.easeTo, in: 0.7...4.0, step: 0.05)
+                            Text(String(format: "%.2f×", settings.easeTo)).monospacedDigit().frame(width: 52)
+                        }
+                    }
+                    Text("Readings over \(Int(SpeedRamp.minimumSeconds)) seconds start at your normal speed (\(String(format: "%.2f×", settings.speed)) now), climb to this one over \(Int(SpeedRamp.climbSeconds)) seconds, then stay there. Shorter ones stay at your normal speed, and so do long ones when it's already this fast. Turn it off for the normal speed always, even in the middle of a reading.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Picker("Hold to speed up", selection: $settings.holdFasterKey) {
@@ -873,6 +868,9 @@ private struct GeneralTab: View {
             LabeledContent("Log") {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Log.url]) }
             }
+            Toggle("Keep pieces of what's read in the log", isOn: $settings.logText)
+            Text("Off, the log only has times, places and lengths. Turn it on when readings go wrong, so the cause can be found. It goes off again by itself when Earshot restarts.")
+                .font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
         .onAppear { permissions.startWatching() }

@@ -49,12 +49,23 @@ struct MenuHeader: View {
             speedRow("Normal", value: $settings.speed, range: 0.7...4.0)
             speedRow("Boost", value: $settings.boostSpeed, range: 1.0...4.0)
             speedRow("Slow", value: $settings.slowSpeed, range: 0.5...2.0)
-            Toggle(String(format: "Long readings climb %.2f → %.2f×", settings.easeFrom, settings.easeTo), isOn: $settings.easeLongReadings)
+            Toggle(climbLabel, isOn: $settings.easeLongReadings)
                 .font(.caption).toggleStyle(.checkbox).controlSize(.small)
+            // Always there, so the card keeps its size while the menu is open.
+            speedRow("Up to", value: $settings.easeTo, range: 0.7...4.0)
+                .disabled(!settings.easeLongReadings)
+                .opacity(settings.easeLongReadings ? 1 : 0.4)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(width: 300, alignment: .leading)
+    }
+
+    private var climbLabel: String {
+        guard settings.easeLongReadings else { return "Speed up gradually in long readings" }
+        return settings.easeTo > settings.speed
+            ? String(format: "Long readings climb %.2f → %.2f×", settings.speed, settings.easeTo)
+            : String(format: "Long readings stay at %.2f× (already faster)", settings.speed)
     }
 
     /// A speed slider in 5% steps, showing the speed as a percentage and as ×.

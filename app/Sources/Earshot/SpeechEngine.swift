@@ -132,7 +132,7 @@ final class KokoroEngine: ObservableObject {
                 !line.contains("words count mismatch") && !line.contains("torch.jit.script") && !line.contains("warnings.warn")
                     && !line.contains("Creating new KokoroPipeline") && !line.trimmingCharacters(in: .whitespaces).isEmpty
             }
-            if !lines.isEmpty { Log.write("engine stderr: \(lines.joined(separator: "\n").suffix(400))") }
+            if !lines.isEmpty { Log.write("engine stderr: \(Log.error(lines.joined(separator: "\n")).suffix(400))") }
         }
         p.terminationHandler = { [weak self] proc in
             Task { @MainActor in self?.terminated(code: proc.terminationStatus) }
@@ -301,7 +301,7 @@ final class KokoroEngine: ObservableObject {
             for (stretch, audio) in parts.dropFirst() { main.alternates[stretch] = audio }
             c.resume(returning: main)
         case "error":
-            Log.write("engine error: \(h["message"] ?? "")")
+            Log.write("engine error: \(Log.error(h["message"] as? String ?? ""))")
             if let id = h["id"] as? Int {
                 waiting.removeValue(forKey: id)?.resume(returning: nil)
             }

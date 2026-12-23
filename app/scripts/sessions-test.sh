@@ -12,7 +12,7 @@ a old "$(done_line o1 'This was finished before Earshot started.')"
 a busy '{"type":"custom-title","customTitle":"🔄 Mac storage cleanup (round 2)"}'
 a busy '{"type":"user","message":{"content":"clean it"}}'
 MAIN=$(pgrep -x Earshot | head -1); B=$(wc -l < "$L")
-open -n build/Earshot.app --args "--sessions-test=$R"
+open -n build/test/Earshot.app --args "--sessions-test=$R"
 sleep 5
 a busy '{"type":"assistant","message":{"id":"b1","stop_reason":"tool_use","content":[{"type":"tool_use","name":"Bash"}]}}'
 a busy '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'

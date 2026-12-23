@@ -75,13 +75,13 @@ final class ReplySummarizer {
         if let text = await Self.viaClaude(source) {
             let bad = ReplySummary.unsupportedFacts(in: text, source: source)
             if bad.isEmpty { result = Result(text: text, by: "Haiku") }
-            else { Log.write("reply summary: Haiku said \(bad.prefix(5)) that the reply doesn't; not using it") }
+            else { Log.write("reply summary: Haiku said \(Log.quote(bad.prefix(5).joined(separator: ", "))) that the reply doesn't; not using it") }
         }
         if result == nil, Summarizer.available,
            let text = await Summarizer.summarizePage(SessionTranscript.speakable(source), progress: { _, _ in }) {
             let bad = ReplySummary.unsupportedFacts(in: text, source: source)
             if bad.isEmpty { result = Result(text: text, by: "on-device model") }
-            else { Log.write("reply summary: the on-device model said \(bad.prefix(5)) that the reply doesn't; not using it") }
+            else { Log.write("reply summary: the on-device model said \(Log.quote(bad.prefix(5).joined(separator: ", "))) that the reply doesn't; not using it") }
         }
         Log.write("reply summary: \(result.map { "\($0.text.count) chars by \($0.by)" } ?? "none") for \(source.count) chars in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         if let result {
@@ -136,7 +136,7 @@ final class ReplySummarizer {
                 }
                 let text = (obj["result"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if obj["is_error"] as? Bool == true || text.isEmpty {
-                    Log.write("reply summary: claude error: \(text.prefix(120))")
+                    Log.write("reply summary: claude error (exit \(p.terminationStatus)): \(Log.quote(text, 120))")
                     done.resume(returning: nil)
                     return
                 }

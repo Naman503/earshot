@@ -1,13 +1,22 @@
 #!/bin/bash
-# Builds the SwiftPM executable and wraps it into build/Earshot.app.
-# Usage: scripts/bundle.sh [debug|release]
+# Builds the SwiftPM executable and wraps it into an app.
+# Usage: scripts/bundle.sh [debug|release|test]
+#   release, debug: build/Earshot.app, the one to install.
+#   test: build/test/Earshot.app, which also has the test commands (--tap-test=…). Anything
+#   running on this Mac could use those to read other apps' windows: never
+#   install it, and delete it when you're done (scripts/bundle.sh clean-test).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CONFIG="${1:-release}"
-swift build -c "$CONFIG"
-BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 APP="build/Earshot.app"
+FLAGS=()
+case "$CONFIG" in
+  clean-test) rm -rf build/test .build/test-commands; echo "Removed the test build"; exit ;;
+  test) CONFIG=release; APP="build/test/Earshot.app"; FLAGS=(-Xswiftc -DTEST_COMMANDS --scratch-path .build/test-commands) ;;
+esac
+swift build -c "$CONFIG" ${FLAGS[@]+"${FLAGS[@]}"}
+BIN_DIR="$(swift build -c "$CONFIG" ${FLAGS[@]+"${FLAGS[@]}"} --show-bin-path)"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

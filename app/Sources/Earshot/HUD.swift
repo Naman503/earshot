@@ -661,9 +661,12 @@ final class HUD {
         stats.placed += 1
         marker.tint(for: reader.speedMode, normal: settings.highlightColor.color, style: settings.highlightStyle)
         marker.show(rect)
+        #if TEST_COMMANDS
         captureIfAsked(rect)
+        #endif
     }
 
+    #if TEST_COMMANDS
     /// Diagnostics: if ~/Library/Logs/Earshot/capture-next exists, the next
     /// placed word is photographed (with the marker) and the flag removed.
     private func captureIfAsked(_ rect: CGRect) {
@@ -689,6 +692,7 @@ final class HUD {
             }
         }
     }
+    #endif
 
     /// Debug: shows the word marker over `rect` (to check it's visible).
     func testMarker(_ rect: CGRect) { marker.show(rect) }

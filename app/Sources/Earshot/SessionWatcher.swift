@@ -110,7 +110,7 @@ final class SessionWatcher {
                 // in): not news, unless it ends by asking you something.
                 if parsed.automatic, !Self.asksYou(text) {
                     if baselined, old.map({ if case .finished(let oldID, _) = $0.state { return oldID != id } else { return true } }) ?? true {
-                        Log.write("sessions: “\(title.prefix(40))” checked in on its own (background work); no card")
+                        Log.write("sessions: \(Log.quote(title)) checked in on its own (background work); no card")
                     }
                     continue
                 }
@@ -212,7 +212,7 @@ final class ListeningQueue: ObservableObject {
         if before - items.count > 1 { Log.write("queue: let go of \(before - items.count - 1) replies older than a day") }
         items.append(Item(id: f.id, session: f.session, title: f.title, text: f.text, at: f.at))
         save()
-        Log.write("queue: added “\(f.title.prefix(50))” (\(f.text.count) chars); \(waiting.count) waiting")
+        Log.write("queue: added \(Log.quote(f.title, 50)) (\(f.text.count) chars); \(waiting.count) waiting")
     }
 
     func remove(session: String) {
@@ -272,7 +272,7 @@ final class ListeningQueue: ObservableObject {
         })
         if started {
             playing = item.id
-            Log.write("queue: playing “\(item.title.prefix(50))”, \(left) more waiting")
+            Log.write("queue: playing \(Log.quote(item.title, 50)), \(left) more waiting")
         }
     }
 }

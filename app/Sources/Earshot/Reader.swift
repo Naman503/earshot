@@ -72,7 +72,15 @@ final class Reader: ObservableObject {
     var currentSpeed: Double { climbing?.speed(at: index) ?? speed }
     private var climbing: SpeedRamp? { isActive && usesKokoro && speedMode == .normal ? ramp : nil }
     /// This reading's climb, when it's long (nil: normal speed throughout).
-    private var ramp: SpeedRamp?
+    private var ramp: SpeedRamp? {
+        didSet { rampEnds = climbEnds }
+    }
+    /// The settings `ramp` was made for, and the settings now.
+    private var rampEnds = SpeedRamp.Ends(normal: 0, top: 0)
+    private var climbEnds: SpeedRamp.Ends { .init(normal: settings.speed, top: settings.easeTo) }
+    /// Goes up when the normal speed changes, so a sentence still being made
+    /// at the old one isn't used.
+    private var normalID = 0
     private var usesKokoro = false
     /// First chunk of a reading gets a short silent lead-in.
     private var leadInIndex: Int?
@@ -159,6 +167,7 @@ final class Reader: ObservableObject {
         var resumeKey: String?
         var takesMediaKeys = false
         var ramp: SpeedRamp?
+        var rampEnds = SpeedRamp.Ends(normal: 0, top: 0)
     }
 
     // MARK: Carry on where a reading was stopped
@@ -196,8 +205,34 @@ final class Reader: ObservableObject {
 
     /// The climb for a reading of `parts` starting at `start`.
     private func easing(_ parts: [String], from start: Int) -> SpeedRamp? {
-        guard settings.easeLongReadings else { return nil }
-        return SpeedRamp(lengths: parts.map(\.count), from: start, low: settings.easeFrom, high: settings.easeTo)
+        let lengths = parts.map(\.count)
+        guard settings.easeLongReadings, SpeedRamp.isLong(lengths, from: start, at: settings.speed) else { return nil }
+        return SpeedRamp(lengths: lengths, from: start, low: settings.speed, high: settings.easeTo)
+    }
+
+    /// The normal speed or the top of the climb was changed (see `SpeedRamp.remade`).
+    func speedSettingsChanged() {
+        guard ramp != nil, isActive else { speedChanged(); return }
+        if remakeClimb() { revoiceNormal() }
+    }
+
+    /// Brings the climb up to date with the settings; false when it already is
+    /// (the speed keys do it themselves).
+    private func remakeClimb() -> Bool {
+        guard let ramp, rampEnds != climbEnds else { return false }
+        self.ramp = ramp.remade(lengths: chunks.map(\.count), at: index, was: rampEnds, now: climbEnds)
+        return true
+    }
+
+    /// What's made at the normal speed is out of date.
+    private func revoiceNormal() {
+        normalID += 1
+        if speedMode == .normal {
+            speedChanged(force: true)
+        } else {
+            // Going back to normal must not pick up the old audio.
+            for i in versions.keys { versions[i]?[.normal] = nil }
+        }
     }
 
     /// The speed chunk `i` is made at in `mode`. Only the normal speed climbs:
@@ -217,12 +252,7 @@ final class Reader: ObservableObject {
     func dropEasing() {
         guard ramp != nil else { return }
         ramp = nil
-        if speedMode == .normal {
-            speedChanged(force: true)  // sentences made ahead are faster than this one
-        } else {
-            // Going back to normal must not pick up the audio made for the climb.
-            for i in versions.keys { versions[i]?[.normal] = nil }
-        }
+        revoiceNormal()
     }
 
     /// A tap is probably about to read `raw`: have the voice make its first
@@ -233,8 +263,7 @@ final class Reader: ObservableObject {
         let text = TextPrep.apply(settings.pronunciations, to: TextPrep.clean(raw, options: settings.textOptions))
         let mapped = TextPrep.pieces(text, technical: settings.technicalText, firstMax: firstPieceMax)
         guard let first = mapped.first else { return }
-        let eased = speedMode == .normal ? easing(mapped.map(\.text), from: 0)?.speed(at: 0) ?? speed : speed
-        let stretch = first.technical ? max(eased, settings.technicalSpeed) : eased
+        let stretch = first.technical ? max(speed, settings.technicalSpeed) : speed  // a climb starts at the normal speed
         kokoro.prefetch(first.text, voice: voice(for: first.text), stretch: stretch)
     }
 
@@ -316,10 +345,12 @@ final class Reader: ObservableObject {
         }
         Log.write("read: \(parts.count) chunks from \(source), \(text.count) chars")
         readingNotification = source.hasPrefix("notification")
-        // What exactly is being read, so a line that seems skipped can be checked:
-        // the full text, with technical lines (read fast) marked.
-        let marked = mapped.map { ($0.technical ? "[fast] " : "") + $0.text }.joined(separator: "\n")
-        if !testMuted { try? marked.write(to: Log.folder.appendingPathComponent("last-read.txt"), atomically: true, encoding: .utf8) }
+        if Log.keepsText, !testMuted {
+            // What exactly is being read, so a line that seems skipped can be checked:
+            // the full text, with technical lines (read fast) marked.
+            let marked = mapped.map { ($0.technical ? "[fast] " : "") + $0.text }.joined(separator: "\n")
+            try? marked.write(to: Log.lastRead, atomically: true, encoding: .utf8)
+        }
         let fast = mapped.filter(\.technical).count
         if fast > 0 { Log.write("read: \(fast) of \(mapped.count) pieces are code/commands, read fast") }
         readStartedAt = Date()
@@ -369,7 +400,8 @@ final class Reader: ObservableObject {
     func snapshot() -> Snapshot? {
         guard isActive, !chunks.isEmpty else { return nil }
         return Snapshot(chunks: chunks, index: index, paused: state == .paused, technical: technical,
-                        locator: locator, paragraphOf: paragraphOf, resumeKey: resumeKey, takesMediaKeys: takesMediaKeys, ramp: ramp)
+                        locator: locator, paragraphOf: paragraphOf, resumeKey: resumeKey, takesMediaKeys: takesMediaKeys,
+                        ramp: ramp, rampEnds: rampEnds)
     }
 
     /// True while a notification is being read out (they may pause or duck
@@ -389,7 +421,9 @@ final class Reader: ObservableObject {
 
     func restore(_ s: Snapshot) {
         readingNotification = false
-        ramp = settings.easeLongReadings ? s.ramp : nil
+        // The speeds may have been changed during the interruption.
+        ramp = settings.easeLongReadings
+            ? s.ramp?.remade(lengths: s.chunks.map(\.count), at: s.index, was: s.rampEnds, now: climbEnds) : nil
         takesMediaKeys = s.takesMediaKeys && !duringCall
         technical = s.technical
         guard start(s.chunks, at: s.index, quiet: true, onFinish: nil) else { return }
@@ -623,7 +657,7 @@ final class Reader: ObservableObject {
             for start in have.indices.dropLast(min(1, have.count - 1)) where have[start] == want[0] {
                 let n = min(want.count, have.count - start, 3)
                 if n >= 2, Array(have[start..<start + n]) == Array(want[0..<n]) {
-                    Log.write("read: jumped to sentence \(i + 1) (clicked “\(snippet.prefix(30))…”)")
+                    Log.write("read: jumped to sentence \(i + 1) (clicked \(Log.quote(snippet, 30)))")
                     restartAt(i, on: nil)
                     return true
                 }
@@ -643,7 +677,7 @@ final class Reader: ObservableObject {
     }
 
     func changeSpeed(by delta: Double) {
-        if climbing != nil { shiftClimb(by: delta); return }
+        if climbing != nil { nudgeClimb(by: delta); return }
         let next = (max(0.7, min(4.0, speed + delta)) * 20).rounded() / 20
         switch speedMode {
         case .normal: settings.speed = next
@@ -653,13 +687,13 @@ final class Reader: ObservableObject {
         flash(String(format: speedMode == .boost ? "Boost %.2g×" : speedMode == .slow ? "Slow %.2g×" : "Speed %.2g×", next))
     }
 
-    /// The speed keys during a climb move all of it, in this reading and later ones.
-    private func shiftClimb(by delta: Double) {
-        let delta = min(max(delta, 0.7 - settings.easeFrom), 4.0 - settings.easeTo)
-        guard abs(delta) > 0.001 else { return }
-        settings.easeFrom = ((settings.easeFrom + delta) * 20).rounded() / 20
-        settings.easeTo = ((settings.easeTo + delta) * 20).rounded() / 20
-        ramp?.shift(by: delta)
+    /// The speed keys during a climb (see `SpeedRamp.nudge`).
+    private func nudgeClimb(by delta: Double) {
+        _ = remakeClimb()  // a slider moved just before
+        let next = SpeedRamp.nudge(normal: settings.speed, top: settings.easeTo, heard: currentSpeed, by: delta)
+        settings.speed = next.normal
+        settings.easeTo = next.top
+        ramp = SpeedRamp(lengths: chunks.map(\.count), from: index, low: next.heard, high: next.top)
         flash(String(format: "Speed %.2g×", currentSpeed))
         // Several presses in a row re-voice once.
         revoice?.cancel()
@@ -788,7 +822,7 @@ final class Reader: ObservableObject {
         scheduleReady()
         fill()
         let said = { (w: SpokenWord) in (self.chunks[playing] as NSString).substring(with: w.range) }
-        Log.write("speed switch: instant in chunk \(playing) at \(String(format: "%.2f", now)) s, \(k.map { "between “\($0 > 0 ? said(oldWords[$0 - 1]) : "")” and “\(said(oldWords[$0]))” (word \($0) of \(oldWords.count))" } ?? "at sentence end")")
+        Log.write("speed switch: instant in chunk \(playing) at \(String(format: "%.2f", now)) s, \(k.map { "between \(Log.quote($0 > 0 ? said(oldWords[$0 - 1]) : "")) and \(Log.quote(said(oldWords[$0]))) (word \($0) of \(oldWords.count))" } ?? "at sentence end")")
         return true
     }
 
@@ -935,7 +969,7 @@ final class Reader: ObservableObject {
     }
 
     private func synthesize(_ i: Int) {
-        let id = readID
+        let id = readID, normalAsked = normalID
         let text = chunks[i]
         // Nothing speakable (a form blank, a row of dashes): skip it outright
         // instead of asking the engine and waiting on an empty answer.
@@ -961,6 +995,14 @@ final class Reader: ObservableObject {
                 result = await apple.synthesize(text, voiceID: settings.appleVoiceID, speed: 1)
             }
             guard id == readID else { return }
+            // Made in boost or slow, and since then the normal speed changed: its
+            // normal version is out of date.
+            let normalIsOld = normalAsked != normalID
+            if normalIsOld, speedMode == .normal {
+                requested.remove(i)
+                fill()
+                return
+            }
             if i == leadInIndex {
                 Log.write("read: first piece voiced in \(Int(Date().timeIntervalSince(asked) * 1000)) ms (\(text.count) chars)")
             }
@@ -983,14 +1025,14 @@ final class Reader: ObservableObject {
                               id == readID, chunks.indices.contains(i), chunks[i] == text else { return }
                         var all = more.alternates
                         all[others[0]] = more
-                        for (mode, sp) in modeSpeeds where versions[i]?[mode] == nil {
+                        for (mode, sp) in modeSpeeds where versions[i]?[mode] == nil && (mode != .normal || normalAsked == normalID) {
                             if let a = all.first(where: { abs($0.key - sp) < 0.01 })?.value, let v = version(a) { versions[i]?[mode] = v }
                         }
                     }
                 }
                 if kokoroSession {
                     var byMode: [SpeedMode: Version] = [:]
-                    for (mode, sp) in modeSpeeds {
+                    for (mode, sp) in modeSpeeds where mode != .normal || !normalIsOld {
                         if abs(sp - primary) < 0.01 { byMode[mode] = main }
                         else if let alt = result.alternates.first(where: { abs($0.key - sp) < 0.01 })?.value { byMode[mode] = version(alt) }
                     }

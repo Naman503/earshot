@@ -269,7 +269,7 @@ final class TextGrabber {
             let word = paramValue(web, "AXNextWordEndTextMarkerForTextMarker", marker)
                 .flatMap { paramValue(web, "AXTextMarkerRangeForUnorderedTextMarkers", [marker, $0] as CFArray) }
                 .flatMap { paramString(web, "AXStringForTextMarkerRange", $0) } ?? "?"
-            Log.write("grab: marker by \(how), word there “\(word.prefix(30))”, element “\(string(el, kAXValueAttribute)?.prefix(30) ?? "")”")
+            Log.write("grab: marker by \(how), word there \(Log.quote(word, 30)), element \(Log.quote(string(el, kAXValueAttribute) ?? "", 30))")
         }
         var range: CFTypeRef?
         switch unit {
@@ -347,7 +347,7 @@ final class TextGrabber {
                           CFGetTypeID(own) == AXTextMarkerRangeGetTypeID() {
                     // Chromium answered with another paragraph than the one under
                     // the pointer (a card's button, the next row's date).
-                    Log.write("grab: Chromium's paragraph “\(text.prefix(40))” isn't the one under the pointer; using “\(whole.prefix(40))”")
+                    Log.write("grab: Chromium's paragraph \(Log.quote(text)) isn't the one under the pointer; using \(Log.quote(whole))")
                     grab.text = whole
                     grab.tapAt = tap
                     grab.frame = frame(el)
@@ -1407,9 +1407,9 @@ final class TextGrabber {
         var cur: AXUIElement? = el
         while let c = cur, out.count < 14 {
             let cls = (attr(c, "AXDOMClassList") as? [String])?.prefix(2).joined(separator: ".") ?? ""
-            let text = (string(c, kAXValueAttribute) ?? string(c, kAXTitleAttribute) ?? string(c, kAXDescriptionAttribute) ?? "").prefix(30)
+            let text = (string(c, kAXValueAttribute) ?? string(c, kAXTitleAttribute) ?? string(c, kAXDescriptionAttribute) ?? "")
             let f = frame(c).map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "-"
-            out.append("\(role(c) ?? "?")/\(string(c, kAXSubroleAttribute) ?? "") .\(cls) kids=\(children(c).count) [\(f)] “\(text)”")
+            out.append("\(role(c) ?? "?")/\(string(c, kAXSubroleAttribute) ?? "") .\(cls) kids=\(children(c).count) [\(f)] \(Log.quote(text, 30))")
             cur = attrElement(c, kAXParentAttribute)
         }
         return out.joined(separator: "\n  < ")
@@ -1494,7 +1494,7 @@ final class TextGrabber {
             // Below the reply sit buttons, the message box and status lines:
             // what follows stops at the first of those.
             let end = blocks.indices.dropFirst(i + 1).first { isControl(at: blocks[$0].rect, pid: pid) } ?? blocks.endIndex
-            if end < blocks.endIndex { Log.write("grab: screen text stops before “\(blocks[end].text.prefix(40))” (a control or the message box)") }
+            if end < blocks.endIndex { Log.write("grab: screen text stops before \(Log.quote(blocks[end].text)) (a control or the message box)") }
             return Grab(text: blocks[i].text, frame: blocks[i].rect, source: "OCR",
                         before: blocks[..<i].map(\.text).joined(separator: "\n"),
                         after: blocks[(i + 1)..<end].map(\.text).joined(separator: "\n"),
@@ -2204,7 +2204,7 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
         guard let range = finder.locate(phrase, next: next) else { return nil }
         // Evidence for "the highlight ran ahead": a jump well past the last word.
         if following, abs(range.location - from) > 150 {
-            Log.write("highlight: moved \(range.location - from) chars to “\(text.substring(with: NSRange(location: range.location, length: min(50, text.length - range.location))))”")
+            Log.write("highlight: moved \(range.location - from) chars to \(Log.quote(text.substring(with: range)))")
         }
         lastRange = range
         return range

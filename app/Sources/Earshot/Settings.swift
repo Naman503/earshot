@@ -19,10 +19,9 @@ final class Settings: ObservableObject {
     @Published var boostSpeed: Double { didSet { save("boostSpeed", boostSpeed) } }
     /// The speed while the slow-down key is held.
     @Published var slowSpeed: Double { didSet { save("slowSpeed", slowSpeed) } }
-    /// Long readings climb from one speed to another instead of using the normal speed.
+    /// Long readings climb from the normal speed to a faster one.
     @Published var easeLongReadings: Bool { didSet { save("easeLongReadings", easeLongReadings) } }
-    /// Where that climb starts and ends.
-    @Published var easeFrom: Double { didSet { save("easeFrom", easeFrom) } }
+    /// Where that climb ends.
     @Published var easeTo: Double { didSet { save("easeTo", easeTo) } }
     /// Single keys that change speed only while held down.
     @Published var holdFasterKey: HoldKey { didSet { save("holdFasterKey", holdFasterKey.rawValue) } }
@@ -104,6 +103,10 @@ final class Settings: ObservableObject {
     /// "centre": how many lines are read before the page moves them up together.
     @Published var followBlockLines: Int { didSet { save("followBlockLines", followBlockLines) } }
     @Published var pauseForCalls: Bool { didSet { save("pauseForCalls", pauseForCalls) } }
+
+    /// Short pieces of what's read go in the log, to find out why a reading went
+    /// wrong. Until Earshot quits: see `Log.keepsText`.
+    @Published var logText = Log.keepsText { didSet { Log.keepsText = logText } }
 
     // Output and media
     @Published var outputPolicy: OutputPolicy { didSet { save("outputPolicy", outputPolicy.rawValue) } }
@@ -206,7 +209,6 @@ final class Settings: ObservableObject {
         boostSpeed = d.object(forKey: "boostSpeed") as? Double ?? 3.0
         slowSpeed = d.object(forKey: "slowSpeed") as? Double ?? 1.3
         easeLongReadings = d.object(forKey: "easeLongReadings") as? Bool ?? true
-        easeFrom = d.object(forKey: "easeFrom") as? Double ?? 2.5
         easeTo = d.object(forKey: "easeTo") as? Double ?? 3.1
         holdFasterKey = d.string(forKey: "holdFasterKey").flatMap(HoldKey.init) ?? .fn
         holdSlowerKey = d.string(forKey: "holdSlowerKey").flatMap(HoldKey.init) ?? .control
@@ -336,8 +338,12 @@ final class Settings: ObservableObject {
     func resetShortcuts() { shortcuts = Self.defaultShortcuts }
     func resetGestures() { gestures = Self.defaultGestures }
 
-    private func save(_ key: String, _ value: Any) { d.set(value, forKey: key) }
-    private func saveJSON<T: Encodable>(_ key: String, _ value: T) { d.set(try? JSONEncoder().encode(value), forKey: key) }
+    private func save(_ key: String, _ value: Any?) {
+        #if !TEST_COMMANDS  // a test build shares the real app's settings: it may change its own, never yours
+        d.set(value, forKey: key)
+        #endif
+    }
+    private func saveJSON<T: Encodable>(_ key: String, _ value: T) { save(key, try? JSONEncoder().encode(value)) }
     private static func loadJSON<T: Decodable>(_ key: String, from d: UserDefaults) -> T? {
         d.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }

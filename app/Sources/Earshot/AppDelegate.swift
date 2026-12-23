@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         Self.shared = self
+        if !Log.keepsText { try? FileManager.default.removeItem(at: Log.lastRead) }  // left by an earlier run
         napGuard = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                          reason: "Answer taps, keys and notifications at once")
         reader = Reader(settings: settings, audio: audio, kokoro: kokoro)
@@ -250,9 +251,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { self?.reader.applyAudioSettings() }
         }.store(in: &bag)
         settings.$speed.dropFirst().debounce(for: .milliseconds(400), scheduler: DispatchQueue.main).sink { [weak self] _ in
-            // Picking a normal speed while a long reading climbs means "use this one".
-            self?.reader.dropEasing()
-            self?.reader.speedChanged()
+            self?.reader.speedSettingsChanged()
+        }.store(in: &bag)
+        settings.$easeTo.dropFirst().debounce(for: .milliseconds(400), scheduler: DispatchQueue.main).sink { [weak self] _ in
+            self?.reader.speedSettingsChanged()
         }.store(in: &bag)
         settings.$slowSpeed.dropFirst().debounce(for: .milliseconds(400), scheduler: DispatchQueue.main).sink { [weak self] _ in
             self?.reader.speedChanged()
@@ -288,7 +290,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             reader.testMuted = true  // a test copy never plays sound or touches media
         }
+        #if TEST_COMMANDS
         handleDebugArguments()
+        #endif
         if !AXIsProcessTrusted() { openSettings(tab: .general) }
     }
 
@@ -488,7 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let grab = if let early { await early.value } else { await grabber.grab(unit, at: point) }
             await MainActor.run {
                 let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
-                Log.write("grab \(unit.rawValue) in \(app): \(grab?.source ?? "nothing") in \(Int(Date().timeIntervalSince(started) * 1000)) ms\(early != nil ? " (from the first tap)" : ""): \(grab?.text.prefix(80) ?? "")")
+                Log.write("grab \(unit.rawValue) in \(app): \(grab?.source ?? "nothing") in \(Int(Date().timeIntervalSince(started) * 1000)) ms\(early != nil ? " (from the first tap)" : ""): \(Log.quote(grab?.text ?? "", 80))")
                 if (grab?.text.count ?? 0) < 25 {
                     // Grabbed almost nothing: record what's under the pointer, to see why.
                     let grabber = self.grabber
@@ -498,7 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let whole = grab.text
                 self.reachOut(&grab, unit)
                 if let at = grab.tapAt, !grab.text.hasPrefix(whole.prefix(40)) {
-                    Log.write("tap: \(at) chars into the paragraph; starting at “\(grab.text.prefix(60))”")
+                    Log.write("tap: \(at) chars into the paragraph; starting at \(Log.quote(grab.text, 60))")
                     grab.locator?.expectJump()  // the highlight starts there too
                 }
                 // Pointing at a spot means "from here"; only whole windows carry on.
@@ -768,14 +772,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A Claude session finished a turn: queue its reply and give the cue.
     /// Nothing more is read unless you ask.
     private func sessionFinished(_ f: SessionWatcher.Finished) {
-        Log.write("sessions: “\(f.title.prefix(50))” finished (\(f.text.count) chars)")
+        Log.write("sessions: \(Log.quote(f.title, 50)) finished (\(f.text.count) chars)")
         guard !Self.isSecondCopy else { return }  // test copies stay silent and out of sight
         if settings.queueReplies { listeningQueue.add(f) }
         guard settings.sessionDoneCue != "off" else { return }
         // In a call or meeting: no card, no sound. One quiet card when it ends.
         if settings.pauseForCalls, CallWatch.shared.inCall {
             heldInCall.insert(SessionTranscript.shortName(f.title))
-            Log.write("sessions: in a call, holding the card for “\(f.title.prefix(40))” until it ends")
+            Log.write("sessions: in a call, holding the card for \(Log.quote(f.title)) until it ends")
             return
         }
         // A session that ends turn after turn (a loop) cues once in a while.
@@ -787,7 +791,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let gap = cardGap[f.session] ?? 600
         if let shown = lastCard[f.session], Date().timeIntervalSince(shown) < gap {
             lastCue[f.session] = Date()
-            Log.write("sessions: card for “\(f.title.prefix(40))” skipped (shown \(Int(Date().timeIntervalSince(shown) / 60)) min ago)")
+            Log.write("sessions: card for \(Log.quote(f.title)) skipped (shown \(Int(Date().timeIntervalSince(shown) / 60)) min ago)")
             return
         }
         // Shown already a little while ago: a session checking in on its own.
@@ -801,7 +805,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let name = SessionTranscript.shortName(f.title)
         let key = settings.queueReplies ? settings.shortcuts[.playQueue].map { "\(HotKeys.describe($0)) to listen" } : nil
         let waiting = settings.queueReplies ? listeningQueue.waiting.count : 0
-        Log.write("notice: \(name) is ready")
+        Log.write("notice: \(Log.quote(name)) is ready")
         readyCard.show(title: "\(name) is ready",
                        detail: [key, waiting > 1 ? "\(waiting) waiting" : nil].compactMap { $0 }.joined(separator: " · ").ifEmpty("Reply finished"))
         let claudeInFront = NSWorkspace.shared.frontmostApplication?.localizedName == "Claude"
@@ -820,7 +824,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         heldInCall = []
         let key = settings.queueReplies ? settings.shortcuts[.playQueue].map { "\(HotKeys.describe($0)) to listen" } : nil
         let title = names.count == 1 ? "\(names[0]) is ready" : "\(names.count) replies ready"
-        Log.write("notice: after the call, \(title)")
+        Log.write("notice: after the call, \(names.count) ready")
         readyCard.show(title: title, detail: key ?? "Finished during your call")
     }
 
@@ -867,7 +871,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let reply else { self.reader.flash("No reply found here"); return }
             Task {
                 let (ask, source) = await self.ask(in: reply)
-                Log.write("what's needed: \(ask.map { "\($0.question.count) chars from the \(source)" } ?? "nothing") (\(reply.session ?? "chat in front"))")
+                Log.write("what's needed: \(ask.map { "\($0.question.count) chars from the \(source)" } ?? "nothing") (\(reply.session.map { Log.quote($0) } ?? "chat in front"))")
                 let name = reply.session.map { "\($0).\n" } ?? ""
                 self.reader.read(name + (ask?.spoken ?? "Nothing needed from you."), source: "what's needed",
                                  locator: source == .text ? reply.locator : nil)
@@ -939,6 +943,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
+    // MARK: Debug (test builds only: `scripts/bundle.sh test`)
+
+    #if TEST_COMMANDS
     /// Saves a PNG of every settings page (for checking the layout).
     private func renderSettings(to dir: String) {
         openSettings(tab: .howTo)
@@ -972,8 +979,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         shoot(0)
     }
-
-    // MARK: Debug
 
     /// Debug: draws a view off screen and saves it as a PNG.
     private func saveShot(of view: some View, size: NSSize? = nil, to path: String) {
@@ -1487,16 +1492,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             case "--ramp-test":
                 // Muted long reading: logs the speed each sentence was made at,
-                // then leaves the climb part-way ("--ramp-test=full": climbs to the top).
+                // then leaves the climb part-way ("--ramp-test=full": climbs to the top;
+                // "--ramp-test=changes": the speed settings and keys change on the way;
+                // "--ramp-test=edges": quick key presses, and changes during a notification or boost).
                 waitForEngine {
                     self.reader.testMuted = true
                     let text = (1...40).map { "Sentence number \($0) is about as long as an ordinary sentence in a reply, so the climb can be measured." }.joined(separator: " ")
+                    self.settings.speed = 2.7
+                    self.settings.easeTo = 3.1
+                    self.settings.easeLongReadings = true
+                    self.reader.setSpeedMode(.normal, quiet: true)
                     self.reader.read(text, source: "ramp test")
-                    for k in 1...(value == "full" ? 25 : 12) {
+                    if value == "changes" {
+                        let steps: [(Double, String, () -> Void)] = [
+                            (7, "normal 2.5", { self.settings.speed = 2.5 }),
+                            (13, "up to 3.5", { self.settings.easeTo = 3.5 }),
+                            (19, "key +0.1", { self.reader.changeSpeed(by: 0.1) }),
+                            (25, "up to 2.0, under the normal speed", { self.settings.easeTo = 2.0 }),
+                            (31, "up to 3.0", { self.settings.easeTo = 3.0 }),
+                            (37, "normal 3.2, over the top", { self.settings.speed = 3.2 }),
+                        ]
+                        for (t, what, run) in steps {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + t) { Log.write("ramp-test: — \(what)"); run() }
+                        }
+                    }
+                    if value == "edges" {
+                        var place: Reader.Snapshot?
+                        let steps: [(Double, String, () -> Void)] = [
+                            (4, "up to 2.7, no climb", { self.settings.easeTo = 2.7 }),
+                            (7, "4 quick slower keys, to 2.3", { for _ in 1...4 { self.reader.changeSpeed(by: -0.1) } }),
+                            (11, "interrupted; normal 2.0, up to 2.5", {
+                                place = self.reader.snapshot()
+                                self.reader.read("A short line in between.", source: "notification test", quiet: true)
+                                self.settings.speed = 2.0
+                                self.settings.easeTo = 2.5
+                            }),
+                            (11.2, "back to the reading", { if let place { self.reader.restore(place) } }),
+                            (17, "boost", { self.reader.setBoost(true) }),
+                            (17.3, "normal 3.0 while boosted", { self.settings.speed = 3.0 }),
+                            (18, "boost off", { self.reader.setBoost(false) }),
+                        ]
+                        for (t, what, run) in steps {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + t) { Log.write("ramp-test: — \(what)"); run() }
+                        }
+                    }
+                    for k in 1...(value.isEmpty ? 12 : value == "full" ? 25 : 21) {
                         DispatchQueue.main.asyncAfter(deadline: .now() + Double(k) * 2) { Log.write("ramp-test: \(self.reader.debugSpeedState)") }
                     }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 15) { if value != "full" { self.reader.dropEasing() } }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + (value == "full" ? 51 : 25)) { self.reader.stop(); Log.write("ramp-test: done") }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 15) { if value.isEmpty { self.reader.dropEasing() } }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (value.isEmpty ? 25 : value == "full" ? 51 : 43)) { self.reader.stop(); Log.write("ramp-test: done") }
                 }
             case "--whats-needed-test":
                 // What "What's needed from me?" would say for the chat in an app's
@@ -2001,8 +2045,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }, onInterrupt: nil)
         }
     }
+    #endif
 }
 
+#if TEST_COMMANDS
 private var demoStreamKey: UInt8 = 0
 
 extension AppDelegate {
@@ -2024,3 +2070,4 @@ final class DemoRecordingDelegate: NSObject, SCRecordingOutputDelegate {
         Log.write("demo: recording failed: \(error)")
     }
 }
+#endif
