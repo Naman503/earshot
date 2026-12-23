@@ -53,7 +53,7 @@ Earshot is one app for all of it: point at any paragraph, tap the trackpad, and 
 
 | | |
 |---|---|
-| **Point and tap** | A four-finger tap reads the paragraph under the pointer; double-tap reads from there to the end. Tap a selection to read just the selection. Works in every app — Safari, Chrome, Brave, Arc, Edge, Mail, PDFs, Electron apps — with OCR as the fallback for images. |
+| **Point and tap** | A four-finger tap reads from the sentence under the pointer; double-tap reads from there to the end. Tap a selection to read just the selection. Works in every app — Safari, Chrome, Brave, Arc, Edge, Mail, PDFs, Electron apps — with OCR as the fallback for images. |
 | **Natural and fast** | Kokoro-82M runs locally on Apple Silicon (~12× real time, first words in ~0.3 s). Speech is generated at its natural pace and time-stretched with WSOLA, so words stay crisp at 2–3×. 28 English voices plus Hindi voices for Devanagari text, chosen per paragraph automatically. |
 | **Follow along** | The spoken word is highlighted on the page and the page eases up one line at a time like a teleprompter, keeping the spoken line at the same height (or turns pages, if you prefer). Click any word to jump the voice there. |
 | **Headphones only** | Never speaks on the Mac speakers unless you allow it. With no headphones in, a tap offers "Read anyway", which uses the speakers for that one reading only; every tap asks again. Pauses when headphones disconnect, resumes when they're back. |

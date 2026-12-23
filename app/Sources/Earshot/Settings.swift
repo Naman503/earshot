@@ -93,6 +93,8 @@ final class Settings: ObservableObject {
     @Published var readScope: ReadScope { didSet { save("readScope", readScope.rawValue) } }
     /// A tap on selected text reads the selection.
     @Published var tapReadsSelection: Bool { didSet { save("tapReadsSelection", tapReadsSelection) } }
+    /// A tap in the middle of a paragraph starts at that sentence, not at the paragraph's first.
+    @Published var tapStartsAtSentence: Bool { didSet { save("tapStartsAtSentence", tapStartsAtSentence) } }
     @Published var pronunciations: [Pronunciation] { didSet { saveJSON("pronunciations", pronunciations) } }
     /// Pause reading (and hold notifications) while another app uses a microphone.
     /// "centre" keeps the spoken line at one height (a teleprompter); "pages" turns a few lines near the bottom.
@@ -245,6 +247,7 @@ final class Settings: ObservableObject {
         paragraphsAfter = d.object(forKey: "paragraphsAfter") as? Int ?? 0
         readScope = d.string(forKey: "readScope").flatMap(ReadScope.init) ?? .message
         tapReadsSelection = d.object(forKey: "tapReadsSelection") as? Bool ?? true
+        tapStartsAtSentence = d.object(forKey: "tapStartsAtSentence") as? Bool ?? true
         pronunciations = Self.loadJSON("pronunciations", from: d) ?? []
         pauseForCalls = d.object(forKey: "pauseForCalls") as? Bool ?? true
         followStyle = d.string(forKey: "followStyle") ?? "centre"

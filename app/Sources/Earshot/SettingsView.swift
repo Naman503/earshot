@@ -727,6 +727,7 @@ private struct ReadingTab: View {
                 Picker("“To the end” and “Read from here” stop at", selection: $settings.readScope) {
                     ForEach(ReadScope.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
+                Toggle("A tap starts at the sentence under the pointer (off: at its paragraph)", isOn: $settings.tapStartsAtSentence)
                 Toggle("If text is selected, a tap reads the selection", isOn: $settings.tapReadsSelection)
             } header: {
                 Text("How much “Read paragraph” reads")
@@ -746,7 +747,7 @@ private struct ReadingTab: View {
             } header: {
                 Text("Reading the same text again")
             } footer: {
-                Text("If you stopped part-way, the next tap on that text continues from the same sentence, even after restarting Earshot. Tap again within a few seconds to start from the top instead.")
+                Text("For “Read the last thing again”, the latest reply, whole windows and the clipboard: if you stopped part-way, they continue from the same sentence, even after restarting Earshot. Ask again within a few seconds to start from the top. A tap on text always starts where you tap.")
                     .font(.caption)
             }
             Section("Code, commands and file paths") {

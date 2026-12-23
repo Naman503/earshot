@@ -16,6 +16,11 @@ struct Grab {
     var after: String? = nil
     /// Finds the spoken words on screen, for the follow-along highlight.
     var locator: WordLocator? = nil
+    /// Where the word under the pointer is in a paragraph's `text` (UTF-16).
+    var tapAt: Int? = nil
+
+    /// The paragraph from the sentence under the pointer on.
+    var fromTap: String { tapAt.map { TextUnits.fromSentence(in: text, at: $0) } ?? text }
 }
 
 /// Finds where a spoken word is on screen (top-left screen coordinates).
@@ -324,13 +329,30 @@ final class TextGrabber {
         }
         let t1 = Date()
         defer { if Self.debugMarkers { Log.write("grab: neighbour paragraphs in \(Int(Date().timeIntervalSince(t1) * 1000)) ms") } }
-        if unit == .paragraph, let n = blockNeighbours(of: el) {
+        let run = unit == .paragraph ? runUnderPointer(el, at: point) : el
+        if unit == .paragraph, let n = blockNeighbours(of: run, tappedAt: wordOffset(in: run, at: point)) {
             // Chromium ends "the paragraph" at inline code (and some other inline
             // elements), which lost the rest of the sentence every time. The page's
             // own block holding the pointer has it all: use it when it contains
             // what Chromium returned.
-            if let whole = n.current, whole.count > text.count, normalizedWord(whole).contains(normalizedWord(text)) {
+            if let whole = n.current, normalizedWord(whole).contains(normalizedWord(text)) {
                 grab.text = whole
+                grab.tapAt = n.tapAt
+            } else if let whole = n.current, let tap = n.tapAt {
+                // A numbered item: Chromium's text has its "2." in front.
+                let r = (text as NSString).range(of: whole)
+                if r.location != NSNotFound {
+                    grab.tapAt = r.location + tap
+                } else if !normalizedWord(text).contains(normalizedWord(whole)), let own = paramValue(web, "AXTextMarkerRangeForUIElement", el),
+                          CFGetTypeID(own) == AXTextMarkerRangeGetTypeID() {
+                    // Chromium answered with another paragraph than the one under
+                    // the pointer (a card's button, the next row's date).
+                    Log.write("grab: Chromium's paragraph “\(text.prefix(40))” isn't the one under the pointer; using “\(whole.prefix(40))”")
+                    grab.text = whole
+                    grab.tapAt = tap
+                    grab.frame = frame(el)
+                    grab.locator = webLocator(web: web, start: AXTextMarkerRangeCopyStartMarker(own as! AXTextMarkerRange), element: el, wholePage: false)
+                }
             }
             grab.before = n.before
             // A tap between lines starts "below" at the tapped paragraph itself.
@@ -413,7 +435,8 @@ final class TextGrabber {
         return main
     }
 
-    func blockNeighbours(of el: AXUIElement) -> (before: String, current: String?, after: String)? {
+    /// `tappedAt`: the tapped word's place in `el`; comes back as its place in `current`.
+    func blockNeighbours(of el: AXUIElement, tappedAt: Int? = nil) -> (before: String, current: String?, after: String, tapAt: Int?)? {
         guard let boundary = readBoundary(of: el, scope: readScope) else { return nil }
         // el and its ancestors up to the boundary, to place a tap that landed
         // between lines or on a tool row.
@@ -426,11 +449,14 @@ final class TextGrabber {
                                  "AXPopUpButton", "AXMenuButton", "AXToolbar", "AXMenu", "AXImage"]
         var blocks: [String] = []
         var current: Int?
+        var tapAt: Int?
+        /// Stands where `el`'s own text begins while a block is put together.
+        let mark = "\u{E000}"
         var visited = 0
         func text(_ e: AXUIElement, holds: inout Bool) -> String {
             visited += 1
             if CFEqual(e, el) { holds = true }
-            if role(e) == "AXStaticText" { return string(e, kAXValueAttribute) ?? "" }
+            if role(e) == "AXStaticText" { return (CFEqual(e, el) ? mark : "") + (string(e, kAXValueAttribute) ?? "") }
             let r = role(e)
             if r == "AXListMarker" { return "" }
             // A button inside a sentence (Claude shows file names that way) is
@@ -448,7 +474,7 @@ final class TextGrabber {
             var tapped: Int?
             let cells = rows.enumerated().map { i, row in
                 var holds = CFEqual(row, el)
-                let texts = children(row).map { text($0, holds: &holds) }
+                let texts = children(row).map { text($0, holds: &holds).replacingOccurrences(of: mark, with: "") }
                 if holds, tapped == nil { tapped = i }
                 return texts
             }
@@ -493,7 +519,11 @@ final class TextGrabber {
                     ? kids.map { var h = false; let s = text($0, holds: &h); if h { holds = true }; return s }
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: ", ")
                     : text(e, holds: &holds)
-                let clean = t.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                var clean = t.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                if let m = clean.range(of: mark) {
+                    if let tappedAt { tapAt = clean[..<m.lowerBound].utf16.count + tappedAt }
+                    clean.removeSubrange(m)
+                }
                 if holds, current == nil { current = blocks.count; blocks.append(clean); return }
                 if !clean.isEmpty { blocks.append(clean) }
                 return
@@ -503,9 +533,9 @@ final class TextGrabber {
         walk(boundary)
         guard visited < 12000 else { Log.write("blocks: gave up after \(visited) elements"); return nil }
         if current == nil, startAt == nil { Log.write("blocks: the tapped element wasn't found among \(blocks.count) blocks") }
-        if let i = current { return (blocks[..<i].joined(separator: "\n"), blocks[i], blocks[(i + 1)...].joined(separator: "\n")) }
+        if let i = current { return (blocks[..<i].joined(separator: "\n"), blocks[i], blocks[(i + 1)...].joined(separator: "\n"), tapAt) }
         guard let i = startAt else { return nil }
-        return (blocks[..<i].joined(separator: "\n"), nil, blocks[i...].joined(separator: "\n"))
+        return (blocks[..<i].joined(separator: "\n"), nil, blocks[i...].joined(separator: "\n"), nil)
     }
 
     /// Start and end of the text reading stays inside (see `readBoundary`).
@@ -636,6 +666,54 @@ final class TextGrabber {
         return m
     }
 
+    /// The piece of text really under `point`. Bold words or a link that wrap
+    /// onto the next line have a box covering the text around them too, and the
+    /// hit test then names them. When none of `el`'s own words is there, look at
+    /// the other pieces of its paragraph.
+    private func runUnderPointer(_ el: AXUIElement, at point: CGPoint) -> AXUIElement {
+        func isUnder(_ e: AXUIElement) -> Bool {
+            guard let i = wordOffset(in: e, at: point), let text = string(e, kAXValueAttribute) as NSString? else { return false }
+            let word = text.rangeOfCharacter(from: .whitespacesAndNewlines, range: NSRange(location: i, length: text.length - i))
+            let end = word.location == NSNotFound ? text.length : word.location
+            return textBounds(e, NSRange(location: i, length: max(1, end - i)))?.insetBy(dx: -4, dy: -3).contains(point) ?? false
+        }
+        guard role(el) == "AXStaticText", !isUnder(el) else { return el }
+        var block = el
+        for _ in 0..<3 {
+            guard let parent = attrElement(block, kAXParentAttribute), role(parent) != "AXWebArea" else { break }
+            block = parent
+            let kids = children(block)
+            guard kids.count < 200 else { break }
+            let pieces = kids.flatMap { role($0) == "AXStaticText" ? [$0] : children($0).filter { role($0) == "AXStaticText" } }
+            if let hit = pieces.first(where: { frame($0)?.insetBy(dx: -4, dy: -3).contains(point) == true && isUnder($0) }) { return hit }
+        }
+        return el
+    }
+
+    /// Where the word under `point` starts in the text of `el` (UTF-16), found
+    /// from the words' boxes: Chromium can't say which text is at a point. Beside
+    /// a line, that line's nearest word; nil above or below the text.
+    func wordOffset(in el: AXUIElement, at point: CGPoint) -> Int? {
+        guard role(el) == "AXStaticText", let value = string(el, kAXValueAttribute), let f = frame(el),
+              point.y > f.minY - 6, point.y < f.maxY + 6 else { return nil }
+        let text = value as NSString
+        var words: [NSRange] = []
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: [.byWords, .substringNotRequired]) { _, r, _, _ in words.append(r) }
+        // The last word that starts at or before the point, in reading order.
+        var low = 0, high = words.count
+        while low < high {
+            let mid = (low + high) / 2
+            guard let box = textBounds(el, words[mid]) else { return nil }
+            let onLine = point.y >= box.minY - 4 && point.y <= box.maxY + 4
+            if onLine ? box.minX <= point.x : box.midY < point.y { low = mid + 1 } else { high = mid }
+        }
+        guard !words.isEmpty else { return nil }
+        // Left of a line, the last word before the point is on the line above.
+        if low > 0, low < words.count, let box = textBounds(el, words[low - 1]), box.maxY + 4 < point.y,
+           let next = textBounds(el, words[low]), point.y >= next.minY - 4 { return words[low].location }
+        return words[max(0, low - 1)].location
+    }
+
     /// Native text views (Notes, Mail, TextEdit, Xcode…): index under the pointer → unit.
     private func textAreaGrab(_ unit: GrabUnit, el: AXUIElement, at point: CGPoint) -> Grab? {
         guard let full = string(el, kAXValueAttribute), full.count > 0,
@@ -658,6 +736,8 @@ final class TextGrabber {
         grab.locator = textViewLocator(el, text: full, start: ns.location)
         if unit == .paragraph {
             let s = full as NSString
+            let lead = s.substring(with: ns).prefix { $0.isWhitespace }.utf16.count
+            grab.tapAt = max(0, r.location - ns.location - lead)
             grab.before = String(s.substring(to: ns.location).suffix(30_000))
             grab.after = String(s.substring(from: NSMaxRange(ns)).prefix(maxChars))
         }
@@ -1497,6 +1577,44 @@ final class TextGrabber {
 
     /// Tests only: hit-test this app's own windows (it may sit behind others).
     nonisolated(unsafe) static var testHitPID: pid_t?
+
+    func elementForTest(at p: CGPoint) -> AXUIElement? { element(at: p) }
+    func describeForTest(_ el: AXUIElement, at p: CGPoint) -> String {
+        let n = blockNeighbours(of: runUnderPointer(el, at: p), tappedAt: wordOffset(in: runUnderPointer(el, at: p), at: p))
+        return "\(role(el) ?? "?") “\((string(el, kAXValueAttribute) ?? "").prefix(40))” word at \(wordOffset(in: el, at: p).map(String.init) ?? "nil"), block “\((n?.current ?? "nil").prefix(70))” tap \(n?.tapAt.map(String.init) ?? "nil")"
+    }
+
+    /// Test only: every `n`th word in view in long texts of an app's front window,
+    /// with a point on it and the text it's in.
+    func visibleWords(pid: pid_t, every n: Int) -> [(point: CGPoint, word: String, text: String)] {
+        let app = AXUIElementCreateApplication(pid)
+        let windows = (attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        guard let (window, view) = windows.compactMap({ w in frame(w).map { (w, $0) } }).max(by: { $0.1.width * $0.1.height < $1.1.width * $1.1.height }) else {
+            Log.write("visible words: no window (\(windows.map { "\(role($0) ?? "?") \(string($0, kAXTitleAttribute) ?? "")" }))")
+            return []
+        }
+        var out: [(CGPoint, String, String)] = []
+        var visited = 0
+        func walk(_ e: AXUIElement) {
+            guard visited < 30000, out.count < 400 else { return }
+            visited += 1
+            if role(e) == "AXStaticText" {
+                guard let t = string(e, kAXValueAttribute), t.count > 60, !t.hasPrefix("You said:"), !t.hasPrefix("Claude responded:"),  // hidden labels
+                      let f = frame(e), view.insetBy(dx: 0, dy: 160).contains(f) else { return }
+                var i = 0
+                (t as NSString).enumerateSubstrings(in: NSRange(location: 0, length: (t as NSString).length), options: .byWords) { word, r, _, _ in
+                    i += 1
+                    guard i % n == 0, let word, let b = self.textBounds(e, r), b.height < 40 else { return }
+                    out.append((CGPoint(x: b.midX, y: b.midY), word, t))
+                }
+                return
+            }
+            children(e).forEach(walk)
+        }
+        walk(window)
+        Log.write("visible words: \(out.count) in a window at \(view), \(visited) elements")
+        return out
+    }
 
     private func element(at p: CGPoint) -> AXUIElement? {
         var el: AXUIElement?

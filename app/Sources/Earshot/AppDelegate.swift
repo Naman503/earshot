@@ -449,9 +449,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Paragraph reach: read N paragraphs above and below as set in Settings.
+    /// What a tap reads: from the sentence under the pointer (or its paragraph's
+    /// start), with N paragraphs above and below, as set in Settings.
     private func reachOut(_ grab: inout Grab, _ unit: GrabUnit) {
-        if unit == .paragraph, settings.paragraphsBefore > 0 || settings.paragraphsAfter != 0 {
+        guard unit == .paragraph else { return }
+        if settings.tapStartsAtSentence, settings.paragraphsBefore == 0 { grab.text = grab.fromTap }
+        if settings.paragraphsBefore > 0 || settings.paragraphsAfter != 0 {
             grab.text = TextUnits.expand(current: grab.text, before: grab.before ?? "", after: grab.after ?? "",
                                          paragraphsBefore: settings.paragraphsBefore,
                                          paragraphsAfter: settings.paragraphsAfter)
@@ -492,8 +495,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     DispatchQueue.global().async { Log.write("grab: little text — under the pointer:\n  \(grabber.chainAt(point))") }
                 }
                 guard var grab else { self.reader.flash("Couldn't find text under the pointer"); return }
+                let whole = grab.text
                 self.reachOut(&grab, unit)
-                self.start(grab)
+                if let at = grab.tapAt, !grab.text.hasPrefix(whole.prefix(40)) {
+                    Log.write("tap: \(at) chars into the paragraph; starting at “\(grab.text.prefix(60))”")
+                    grab.locator?.expectJump()  // the highlight starts there too
+                }
+                // Pointing at a spot means "from here"; only whole windows carry on.
+                self.start(grab, carryOn: unit == .window || unit == .visible)
             }
         }
     }
@@ -560,11 +569,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func start(_ grab: Grab) {
+    private func start(_ grab: Grab, carryOn: Bool = false) {
         if settings.flashParagraph, let f = grab.frame { hud.flash(rect: f) }
         pageWatcher.userRead(grab.text)
         listeningQueue.noteUserRead(grab.text)
-        reader.read(grab.text, source: grab.source, locator: grab.locator)
+        reader.read(grab.text, source: grab.source, carryOn: carryOn, locator: grab.locator)
         offerReplySummary(for: grab.text)
     }
 
@@ -1381,6 +1390,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             self.reader.testMuted = Self.isSecondCopy
                         }
                     }
+                }
+            case "--tap-test":
+                // "App": pretends to tap words all over the text visible in that app and
+                // checks that reading would start at the sentence holding each one.
+                // Reads page text only: no pointer, no sound.
+                let grabber = self.grabber
+                guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == value }) else { break }
+                Task.detached {
+                    TextGrabber.testHitPID = app.processIdentifier
+                    defer { TextGrabber.testHitPID = nil }
+                    grabber.enableWebAccessibility(pid: app.processIdentifier)
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                    var good = 0, bad = 0, before = 0, slowest = 0.0
+                    for (point, word, text) in grabber.visibleWords(pid: app.processIdentifier, every: 9).prefix(80) {
+                        guard let g = await grabber.grab(.paragraph, at: point), g.source == "web text markers" else { continue }
+                        if let el = grabber.elementForTest(at: point) {
+                            let t = Date()
+                            _ = grabber.wordOffset(in: el, at: point)
+                            slowest = max(slowest, Date().timeIntervalSince(t))
+                        }
+                        let sentence = TextUnits.substring(.sentence, in: g.text, at: g.tapAt ?? 0)
+                        let tapped = g.tapAt.map { String((g.text as NSString).substring(from: min($0, (g.text as NSString).length)).prefix(word.count)) }
+                        if tapped == word, g.fromTap.hasPrefix(sentence) { good += 1 } else {
+                            bad += 1
+                            if bad <= 15 { Log.write("tap-test: tapped “\(word)” in “\(text.prefix(40))” but got “\(tapped ?? "nothing")”; paragraph “\(g.text.prefix(70))”, element \(grabber.elementForTest(at: point).map { grabber.describeForTest($0, at: point) } ?? "none")") }
+                        }
+                        if !g.text.hasPrefix(sentence) { before += 1 }
+                    }
+                    Log.write("tap-test: \(good) of \(good + bad) taps found their word; \(before) are past the paragraph's first sentence; slowest lookup \(Int(slowest * 1000)) ms")
                 }
             case "--finder-test":
                 // Follows a reading through Tests/pages/finder.html in a window behind

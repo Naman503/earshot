@@ -67,6 +67,12 @@ final class TextPrepTests: XCTestCase {
     func testSentenceAndParagraphUnits() {
         let text = "First one. Second one here.\nOther paragraph."
         XCTAssertEqual(TextUnits.substring(.sentence, in: text, at: 14), "Second one here.")
+        XCTAssertEqual(TextUnits.fromSentence(in: "First one. Second one here. Third.", at: 14), "Second one here. Third.")
+        XCTAssertEqual(TextUnits.fromSentence(in: "First one.", at: 3), "First one.")
+        XCTAssertEqual(TextUnits.fromSentence(in: "2. Open the page. Then save.", at: 8), "2. Open the page. Then save.")
+        // Emoji take two UTF-16 units: the offset must still land in the right sentence.
+        let emoji = "💬💬💬💬💬💬 Done. Next step now."
+        XCTAssertEqual(TextUnits.fromSentence(in: emoji, at: (emoji as NSString).range(of: "Next").location), "Next step now.")
         XCTAssertEqual(TextUnits.substring(.paragraph, in: text, at: 2), "First one. Second one here.")
         XCTAssertEqual(TextUnits.substring(.fromHere, in: text, at: 14), "Second one here.\nOther paragraph.")
     }

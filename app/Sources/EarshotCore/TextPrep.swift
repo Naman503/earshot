@@ -491,7 +491,7 @@ public enum TextUnits {
             let para = ns.paragraphRange(for: NSRange(location: i, length: 0))
             let tokenizer = NLTokenizer(unit: .sentence)
             tokenizer.string = text
-            let sentence = NSRange(tokenizer.tokenRange(at: text.index(text.startIndex, offsetBy: i, limitedBy: text.endIndex) ?? text.startIndex), in: text)
+            let sentence = NSRange(tokenizer.tokenRange(at: String.Index(utf16Offset: i, in: text)), in: text)
             let start = max(para.location, sentence.location)
             if unit == .sentence {
                 let end = min(NSMaxRange(para), NSMaxRange(sentence))
@@ -499,6 +499,14 @@ public enum TextUnits {
             }
             return NSRange(location: start, length: ns.length - start)
         }
+    }
+
+    /// `text` from the start of the sentence at `offset` (UTF-16) on.
+    public static func fromSentence(in text: String, at offset: Int) -> String {
+        let start = range(of: .sentence, in: text, at: offset).location
+        // Only a list number or bullet before it: that belongs to the sentence.
+        guard (text as NSString).substring(to: start).contains(where: \.isLetter) else { return text }
+        return (text as NSString).substring(from: start).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public static func substring(_ unit: Unit, in text: String, at offset: Int) -> String {

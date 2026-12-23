@@ -239,9 +239,10 @@ final class Reader: ObservableObject {
     }
 
     /// Reads `raw` aloud. `quiet` skips the on-screen "connect headphones"
-    /// reminder (for notifications). `onFinish` runs only when it reads to the end.
+    /// reminder (for notifications). `carryOn`: a text stopped part-way continues
+    /// from there; false when you point at the spot to start from. `onFinish` runs only when it reads to the end.
     @discardableResult
-    func read(_ raw: String, source: String, quiet: Bool = false, locator: WordLocator? = nil,
+    func read(_ raw: String, source: String, quiet: Bool = false, carryOn: Bool = true, locator: WordLocator? = nil,
               onFinish: (() -> Void)? = nil, onInterrupt: (() -> Void)? = nil) -> Bool {
         // A Phonon voice leaves Kokoro asleep; if this text has Hindi in it,
         // wake Kokoro now so it's ready by the time that line comes up.
@@ -261,15 +262,15 @@ final class Reader: ObservableObject {
                     return
                 }
                 clearNotice()
-                _ = readNow(raw, source: source, quiet: quiet, locator: locator, onFinish: onFinish, onInterrupt: onInterrupt)
+                _ = readNow(raw, source: source, quiet: quiet, carryOn: carryOn, locator: locator, onFinish: onFinish, onInterrupt: onInterrupt)
             }
             retry()
             return true
         }
-        return readNow(raw, source: source, quiet: quiet, locator: locator, onFinish: onFinish, onInterrupt: onInterrupt)
+        return readNow(raw, source: source, quiet: quiet, carryOn: carryOn, locator: locator, onFinish: onFinish, onInterrupt: onInterrupt)
     }
 
-    private func readNow(_ raw: String, source: String, quiet: Bool, locator: WordLocator?,
+    private func readNow(_ raw: String, source: String, quiet: Bool, carryOn: Bool, locator: WordLocator?,
                          onFinish: (() -> Void)?, onInterrupt: (() -> Void)?) -> Bool {
         // Speakers only for the one reading "Read anyway" was pressed for.
         audio.speakersAllowed = speakersOnce
@@ -292,7 +293,7 @@ final class Reader: ObservableObject {
                 ask { [weak self] in
                     guard let self else { return }
                     self.callOnce = true
-                    _ = self.readNow(raw, source: source, quiet: quiet, locator: locator, onFinish: onFinish, onInterrupt: onInterrupt)
+                    _ = self.readNow(raw, source: source, quiet: quiet, carryOn: carryOn, locator: locator, onFinish: onFinish, onInterrupt: onInterrupt)
                 }
                 return false
             }
@@ -301,7 +302,7 @@ final class Reader: ObservableObject {
             ask { [weak self] in
                 guard let self else { return }
                 self.speakersOnce = true
-                _ = self.readNow(raw, source: source, quiet: quiet, locator: locator, onFinish: onFinish, onInterrupt: onInterrupt)
+                _ = self.readNow(raw, source: source, quiet: quiet, carryOn: carryOn, locator: locator, onFinish: onFinish, onInterrupt: onInterrupt)
             }
             return false
         }
@@ -327,10 +328,11 @@ final class Reader: ObservableObject {
         let resumable = !source.hasPrefix("notification") && (!source.hasPrefix("auto-read") || source == "auto-read reply")
             && source != "sample" && source != "--say"
         let key = ResumePlaces.key(for: parts)
-        var startAt = 0
-        if resumable, settings.resumeReading, let place = resumePlaces.place(for: key, total: parts.count) {
+        var startAt = 0, fromTop = !carryOn
+        if carryOn, resumable, settings.resumeReading, let place = resumePlaces.place(for: key, total: parts.count) {
             if let last = lastResumed, last.key == key, Date().timeIntervalSince(last.at) < 8 {
                 lastResumed = nil
+                fromTop = true
                 Log.write("read: tapped again right after carrying on — starting from the top")
             } else {
                 startAt = place
@@ -346,7 +348,10 @@ final class Reader: ObservableObject {
         if started {
             if !testMuted { insights?.begin(source: source, parts: parts, startAt: startAt) }
             resumeKey = resumable ? key : nil
-            if startAt > 0, !quiet { flash("Carrying on where you stopped — tap again to start over") }
+            // Stopping the reading before this one may just have saved its place in
+            // this same text; starting from the top makes that out of date.
+            if fromTop { resumePlaces.forget(key) }
+            if startAt > 0, !quiet { flash("Carrying on where you stopped — ask again to start over") }
             self.locator = locator
             startWordTracking()
             self.onInterrupt = onInterrupt
