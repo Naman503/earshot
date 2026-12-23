@@ -34,6 +34,8 @@ final class PhoneLink {
         let ip: String
         var pending = 0          // bytes handed to the network, not yet sent
         var skipping = false
+        let nonce = PhoneKeys.nonce()
+        var control = false      // proved it holds the key: may move, click and type
         init(_ c: NWConnection, ip: String) { connection = c; self.ip = ip }
     }
 
@@ -74,8 +76,12 @@ final class PhoneLink {
         lock.withLock { self.mode = mode; self.screenSize = size() }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            self?.lock.withLock { self?.screenSize = size() }
+            guard let self else { return }
+            let s = size()
+            self.lock.withLock { self.screenSize = s }
+            self.queue.async { self.broadcast(PhoneLinkWire.json("Z", ["screenW": s.width, "screenH": s.height])) }
         }
+        FastMode.restoreFade()
         queue.async { self.bindIfNeeded() }
         every(30, on: queue) { self.bindIfNeeded() }          // Tailscale up later, or a new address
         every(2, on: queue) { self.broadcast(PhoneLinkWire.frame("P", Data())) }  // keeps quiet links open
@@ -246,12 +252,16 @@ final class PhoneLink {
                 let (screen, mode) = self.lock.withLock { (self.screenSize, self.mode) }
                 self.send(PhoneLinkWire.json("H", ["v": 1, "rate": PhoneLinkWire.rate, "channels": 1,
                                                     "screenW": screen.width, "screenH": screen.height,
-                                                    "audioFrom": mode.rawValue]), to: client)
+                                                    "audioFrom": mode.rawValue,
+                                                    "nonce": client.nonce.base64EncodedString()]), to: client)
                 Log.write("phone link: \(ip) connected")
             case .failed, .cancelled:
                 if self.clients.removeValue(forKey: id) != nil {
                     Log.write("phone link: \(ip) disconnected")
+                    if client.control { PhoneControl.shared.releaseAll() }
                     self.countChanged()
+                    // Back within seconds is a hiccup: don't flick the screen size.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { if !self.connected { FastMode.set(false) } }
                 }
             default: break
             }
@@ -261,7 +271,7 @@ final class PhoneLink {
                 guard let self else { return }
                 if let data, !data.isEmpty {
                     do {
-                        for f in try parser.feed(data) { self.handle(f.type, f.payload) }
+                        for f in try parser.feed(data) { self.handle(f.type, f.payload, from: client) }
                     } catch {
                         Log.write("phone link: bad data from \(ip); closing")
                         c.cancel(); return
@@ -275,11 +285,100 @@ final class PhoneLink {
         c.start(queue: queue)
     }
 
-    private func handle(_ type: Character, _ payload: Data) {
-        guard type == "S",
-              let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
-              let raw = obj["audioFrom"] as? String, let mode = AudioFrom(rawValue: raw) else { return }
-        DispatchQueue.main.async { self.onSetMode?(mode) }
+    /// Queue only.
+    private func handle(_ type: Character, _ payload: Data, from client: Client) {
+        if type == "I" {
+            guard client.control, let input = PhoneInput(json: payload) else { return }
+            PhoneControl.shared.post(input)
+            return
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else { return }
+        func data(_ k: String) -> Data? { (obj[k] as? String).flatMap { Data(base64Encoded: $0) } }
+        switch type {
+        case "S":
+            guard let raw = obj["audioFrom"] as? String, let mode = AudioFrom(rawValue: raw) else { return }
+            DispatchQueue.main.async { self.onSetMode?(mode) }
+        case "C":
+            client.control = PhoneKeys.proves(data("proof") ?? Data(), nonce: client.nonce, ip: client.ip) && AXIsProcessTrusted()
+            Log.write("phone control: \(client.control ? "on" : "not allowed yet") for \(client.ip)")
+            tellControl(client)
+        case "K":
+            guard let key = data("key"), key.count == 32 else { return }
+            askToAllow(key, client)
+        case "Q":
+            guard client.control, let on = obj["fast"] as? Bool else { return }
+            DispatchQueue.main.async {
+                guard self.connected else { return }
+                FastMode.set(on)
+                self.queue.async { self.tellControl(client) }
+            }
+        default: break
+        }
+    }
+
+    // MARK: Control from the phone
+
+    private var asking = false              // queue only: one question at a time
+    private var askAfter = Date.distantPast // queue only
+
+    /// `on`: the phone may control the Mac. `ask`: it has to be allowed here first.
+    /// `off`: Earshot itself lacks Accessibility.
+    private func tellControl(_ client: Client) {
+        let state = !AXIsProcessTrusted() ? "off" : client.control ? "on" : "ask"
+        send(PhoneLinkWire.json("G", ["control": state, "fast": FastMode.on]), to: client)
+    }
+
+    /// The phone asks once to be allowed; only a click on the Mac's own screen can say yes.
+    private func askToAllow(_ key: Data, _ client: Client) {
+        guard AXIsProcessTrusted(), !asking, Date() >= askAfter else { tellControl(client); return }
+        asking = true
+        Log.write("phone control: \(client.ip) asks to be allowed")
+        // From the run loop, not a queue block: the main queue must keep running meanwhile.
+        RunLoop.main.perform {
+            let alert = NSAlert()
+            alert.messageText = "Let your phone control this Mac? Its number is \(PhoneCode.of(key))"
+            alert.informativeText = "Taps, typing and desktop switches from the RustDesk Phone app then no longer wait for the picture. Allow this only if you just tapped Fast lane and your phone shows the same number, \(PhoneCode.of(key)). You can undo it in Earshot's menu."
+            let allow = alert.addButton(withTitle: "Allow")
+            let no = alert.addButton(withTitle: "Don't Allow")
+            allow.keyEquivalent = ""     // a stray Return must not say yes
+            no.keyEquivalent = "\u{1b}"
+            alert.window.level = .floating
+            let timeout = Timer(timeInterval: 60, repeats: false) { _ in NSApp.abortModal() }
+            RunLoop.main.add(timeout, forMode: .common)
+            NSApp.activate()
+            let yes = alert.runModal() == .alertFirstButtonReturn
+            timeout.invalidate()
+            alert.window.orderOut(nil)
+            self.queue.async {
+                self.asking = false
+                self.askAfter = Date().addingTimeInterval(yes ? 0 : 20)
+                Log.write("phone control: \(yes ? "allowed" : "not allowed")")
+                if yes, self.clients.values.contains(where: { $0 === client }), PhoneKeys.allow(key, ip: client.ip) {
+                    // The key replaces this phone's old one: whoever got in with that is out.
+                    for c in self.clients.values where c.ip == client.ip && c !== client && c.control {
+                        c.control = false
+                        PhoneControl.shared.releaseAll()
+                        self.tellControl(c)
+                    }
+                    client.control = true
+                }
+                self.tellControl(client)
+            }
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+
+    /// From Earshot's menu: no phone may control the Mac until it's allowed again. Main thread.
+    func forgetPhones() {
+        PhoneKeys.forgetAll()
+        FastMode.set(false)
+        queue.async {
+            for c in self.clients.values where c.control {
+                c.control = false
+                PhoneControl.shared.releaseAll()
+                self.tellControl(c)
+            }
+        }
     }
 
     private func countChanged() {

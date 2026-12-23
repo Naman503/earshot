@@ -13,10 +13,17 @@ import Foundation
 ///   top-left origin) once the phone's playback reaches `pos`.
 /// - `F` flush (JSON): `{"pos":…}`: reading stopped or jumped; drop unplayed audio and hide the box.
 /// - `M` mode (JSON): `{"audioFrom":"phone"|"mac"}`.
+/// - `Z` screen size changed (JSON): `{"screenW":…,"screenH":…}`.
+/// - `G` control (JSON): `{"control":"on"|"ask"|"off","fast":…}`.
 ///
 /// Phone → Mac
 /// - `S` set (JSON): `{"audioFrom":"phone"|"mac"}`.
 /// - `P` ping (empty).
+/// - `C` proof (JSON): `{"proof":…}`: HMAC-SHA256 of "earshot-control-1" and the hello's nonce.
+/// - `K` ask to be allowed (JSON): `{"key":…}`: 32 random bytes the phone keeps.
+/// - `I` input (JSON, see PhoneInput): only once control is on.
+/// - `Q` Fast mode (JSON): `{"fast":…}`: only once control is on.
+/// (Binary values are base64.)
 public enum PhoneLinkWire {
     public static let port: UInt16 = 47120
     public static let rate = 24000

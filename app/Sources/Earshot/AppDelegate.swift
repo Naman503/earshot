@@ -389,7 +389,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings.audioFrom = mode
     }
 
+    @objc private func forgetPhones() { PhoneLink.shared.forgetPhones() }
+
     func applicationWillTerminate(_ note: Notification) {
+        FastMode.set(false)
         MacSilencer.release()
         PhoneMode.teardown()
         reader.stop()
@@ -710,6 +713,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             i.representedObject = mode.rawValue
             i.state = settings.audioFrom == mode ? .on : .off
             phoneMenu.addItem(i)
+        }
+        if PhoneKeys.any {
+            phoneMenu.addItem(.separator())
+            let stop = NSMenuItem(title: "Stop the phone controlling this Mac", action: #selector(forgetPhones), keyEquivalent: "")
+            stop.target = self
+            phoneMenu.addItem(stop)
         }
         phone.submenu = phoneMenu
         menu.addItem(phone)
