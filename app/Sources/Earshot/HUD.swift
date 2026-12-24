@@ -596,7 +596,20 @@ final class HUD {
     private func missed() {
         // Keep the last spot briefly so one unmatched word doesn't blink.
         if missedSince == nil { missedSince = Date() }
-        if let t = missedSince, Date().timeIntervalSince(t) > 0.8 { marker.hide() }
+        missedInARow += 1
+        if let t = missedSince, Date().timeIntervalSince(t) > Self.missedGrace { marker.hide() }
+    }
+
+    private static let missedGrace: TimeInterval = 0.8
+    private var missedInARow = 0
+
+    /// A word was found again: note how long the highlight was gone (for the log).
+    private func foundAgain() {
+        defer { missedSince = nil; missedInARow = 0 }
+        guard let t = missedSince else { return }
+        let gone = Date().timeIntervalSince(t)
+        guard gone > Self.missedGrace else { return }
+        Log.write("highlight: back after \(String(format: "%.1f", gone)) s (\(missedInARow) words not found)")
     }
 
     /// Per reading, for the log: words placed, not found, hidden (app not in front).
@@ -623,6 +636,7 @@ final class HUD {
         lineGap = nil
         lastLineY = nil
         missedSince = nil
+        missedInARow = 0
         marker.hide()
     }
 
@@ -644,7 +658,7 @@ final class HUD {
 
     private func place(_ rect: CGRect) {
         guard !ocrStale else { stats.hidden += 1; return }
-        missedSince = nil
+        foundAgain()
         // The phone draws its own highlight, timed to what it plays.
         PhoneLink.shared.word(rect, at: reader.phoneWordPos)
         if PhoneLink.shared.phoneOnly {

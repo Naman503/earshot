@@ -1784,6 +1784,7 @@ final class TextGrabber {
 
 extension TextGrabber {
     func elementFrame(_ el: AXUIElement) -> CGRect? { frame(el) }
+    func elementText(_ el: AXUIElement) -> String? { string(el, kAXValueAttribute) }
 
     /// The bottom of the lowest page text below `view` (the app reports text
     /// boxes unclipped, so text scrolled out of sight still has its true
@@ -2032,7 +2033,10 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
     struct Run { let element: AXUIElement; let start: Int; let length: Int }
 
     private let grabber: TextGrabber
-    private let readPage: () -> (runs: [Run], text: String, cursor: Int)?
+    /// The page's text; `cursor`: where reading starts in it, nil when unknown.
+    typealias Page = (runs: [Run], text: String, cursor: Int?)
+    /// Where the text may be, likeliest area first, each read only when asked.
+    private let areas: () -> [() -> Page?]
     private var runs: [Run] = []
     private var finder = WordFinder()
     private var text: NSString { finder.text }
@@ -2040,8 +2044,17 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
     /// The page's text is read again when it no longer fits what's said or shown
     /// (the app rebuilt it), at most this often: walking a long page takes a while.
     private var loadedAt = Date.distantPast
-    private var reloadWait = TextRunLocator.shortestReloadWait
-    private static let shortestReloadWait: TimeInterval = 0.5, longestReloadWait: TimeInterval = 8
+    /// How long the last read took: a slow page is read again less often.
+    private var readTook: TimeInterval = 0
+    /// Reads in a row that didn't bring a word back.
+    private var emptyReads = 0
+    /// A rebuilt page is tried again quickly at first (its text is back within a
+    /// second or two), then calmly. The long wait is for a page that is still
+    /// the same: the words just aren't on it.
+    private static let quickWait: TimeInterval = 0.4, calmWait: TimeInterval = 2, sameWait: TimeInterval = 8
+    private static let quickReads = 6
+    /// The page text just before the last word found, kept until the place is found again.
+    private var placeText: String?
     /// Misses in a row that suggest the text itself is out of date.
     private static let missesBeforeReload = 6
     /// Where the last word was found (debug).
@@ -2052,11 +2065,11 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
     private let viewport: () -> CGRect?
 
     init(grabber: TextGrabber, pid: pid_t, viewport: @escaping () -> CGRect? = { nil },
-         load: @escaping () -> (runs: [Run], text: String, cursor: Int)?) {
+         areas: @escaping () -> [() -> Page?]) {
         self.grabber = grabber
         self.pid = pid
         self.viewport = viewport
-        readPage = load
+        self.areas = areas
     }
 
     /// Near the bottom (or above the top) of the visible area: ask the app to
@@ -2184,19 +2197,31 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
 
     func locate(_ phrase: String, next: String) -> CGRect? {
         if jump.withLock({ defer { $0 = false }; return $0 }) { finder.expectJump() }
-        guard loaded || reload(at: finder.cursor) else { return nil }
+        guard loaded || (reloadDue && reload(at: finder.cursor)) else { return nil }
         let range = place(phrase, next: next)
         if let box = range.flatMap(box(for:)) {
-            reloadWait = Self.shortestReloadWait
+            emptyReads = 0
             return box
         }
         // Not in the text for a while, or in it but nothing to measure: the page
         // rebuilt its elements (scrolled, re-rendered). Read it afresh and carry on.
-        guard range != nil || finder.misses >= Self.missesBeforeReload,
-              Date().timeIntervalSince(loadedAt) >= reloadWait else { return nil }
-        reloadWait = min(reloadWait * 2, Self.longestReloadWait)
-        guard reload(at: range?.location ?? finder.cursor) else { return nil }
+        guard range != nil || finder.misses >= Self.missesBeforeReload, reloadDue,
+              reload(at: range?.location ?? finder.cursor) else { return nil }
         return place(phrase, next: next).flatMap(box(for:))
+    }
+
+    /// A rebuilt page is read again soon, so the highlight is back as soon as
+    /// the text is; never so often that reading it keeps the app busy.
+    private var reloadDue: Bool {
+        let waited = Date().timeIntervalSince(loadedAt)
+        guard waited >= max(emptyReads < Self.quickReads ? Self.quickWait : Self.calmWait, readTook * 4) else { return false }
+        return waited >= Self.sameWait || !loaded || finder.lost || rebuilt
+    }
+
+    /// The text piece reading was in is gone or says something else now.
+    private var rebuilt: Bool {
+        guard let run = runs.first(where: { finder.cursor <= $0.start + $0.length }) ?? runs.last else { return true }
+        return grabber.elementText(run.element) != text.substring(with: NSRange(location: run.start, length: run.length))
     }
 
     private func place(_ phrase: String, next: String) -> NSRange? {
@@ -2211,21 +2236,38 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
     }
 
     /// Reads the page's text. A page that isn't readable yet (being rebuilt) is
-    /// tried again on a later word, with the old text kept to find the place.
-    /// Once a word has been found, carries on from `position` in the old text
-    /// (known by the words before it) rather than from the beginning, where a
-    /// repeated phrase could win.
+    /// tried again on a later word. Once a word has been found, carries on after
+    /// the words before `position` in the old text, in the first area that holds
+    /// them, rather than from the beginning, where a repeated phrase could win.
+    /// Nowhere yet: any later phrase that stands once on the page settles it.
     private func reload(at position: Int) -> Bool {
-        loadedAt = Date()
-        guard let page = readPage() else { loaded = false; return false }
-        let anchor = finder.started ? anchor(before: position) : nil
+        let began = Date()
+        let again = loadedAt != .distantPast
+        if finder.started, let before = anchor(before: position) { placeText = before }
         let jumping = finder.jumped
-        runs = page.runs
-        finder = WordFinder(text: page.text, cursor: page.cursor)
-        if jumping { finder.expectJump() }
+        var page: Page?
+        var fresh = WordFinder()
+        for area in areas() {
+            guard let p = area() else { continue }
+            page = p
+            fresh = WordFinder(text: p.text, cursor: p.cursor)
+            if let placeText {
+                if fresh.resume(after: placeText) { break }
+                fresh = WordFinder(text: p.text, cursor: nil)
+            } else if !fresh.lost { break }
+        }
+        readTook = Date().timeIntervalSince(began)
+        loadedAt = Date()
+        emptyReads += 1
         lastRange = nil
-        loaded = true
-        if let anchor { finder.resume(after: anchor) }
+        loaded = page != nil
+        if again, emptyReads <= Self.quickReads {
+            Log.write("highlight: page read again in \(Int(readTook * 1000)) ms — \(page == nil ? "no text there yet" : fresh.lost ? "looking for the place" : "carrying on")")
+        }
+        guard let page else { return false }
+        runs = page.runs
+        finder = fresh
+        if jumping { finder.expectJump() }
         return true
     }
 
@@ -2268,7 +2310,7 @@ extension TextGrabber {
         var pid: pid_t = 0
         AXUIElementGetPid(el, &pid)
         return TextRunLocator(grabber: self, pid: pid, viewport: { [weak self] in self?.visibleFrame(of: el) }) {
-            ([TextRunLocator.Run(element: el, start: 0, length: (text as NSString).length)], text, start)
+            [{ ([TextRunLocator.Run(element: el, start: 0, length: (text as NSString).length)], text, start) }]
         }
     }
 
@@ -2290,12 +2332,45 @@ extension TextGrabber {
         return TextRunLocator(grabber: self, pid: pid, viewport: viewport) { [self] in
             // The message's own elements are gone once the chat redraws it: then
             // look through the chat's whole column.
-            textRuns(in: roots) ?? column.flatMap { textRuns(in: [$0]) }
+            var areas: [() -> TextRunLocator.Page?] = [{ [self] in textRuns(in: roots) }]
+            if let column { areas.append { [self] in textRuns(in: [column]).map { ($0.runs, $0.text, nil) } } }
+            return areas + rebuiltAreas(web)
         }
     }
 
-    /// The text pieces inside `roots`, in reading order, and where `start` begins among them.
-    private func textRuns(in roots: [AXUIElement], from start: AXUIElement? = nil) -> (runs: [TextRunLocator.Run], text: String, cursor: Int)? {
+    /// Where to look once the elements known at the start are gone: the page's
+    /// conversation (or main part) as it is now, then the whole page. Where
+    /// reading is in them isn't known.
+    private func rebuiltAreas(_ web: AXUIElement) -> [() -> TextRunLocator.Page?] {
+        func anywhere(_ el: AXUIElement?) -> TextRunLocator.Page? {
+            el.flatMap { textRuns(in: [$0]) }.map { ($0.runs, $0.text, nil) }
+        }
+        return [{ [self] in anywhere(mainArea(of: web)) }, { anywhere(web) }]
+    }
+
+    /// The page's conversation, else its main part, looked up afresh.
+    private func mainArea(of web: AXUIElement) -> AXUIElement? {
+        var queue = [web], main: AXUIElement?
+        var i = 0
+        while i < queue.count, i < 4000 {
+            let e = queue[i]
+            i += 1
+            let sub = string(e, kAXSubroleAttribute)
+            if readScope == .conversation, sub == "AXApplicationGroup", string(e, "AXRoleDescription") == "feed" { return e }
+            if main == nil, sub == "AXLandmarkMain" {
+                main = e
+                if readScope != .conversation { return e }
+                queue = [e]  // the feed, if there is one, is inside
+                i = 0
+            }
+            if role(e) != "AXStaticText" { queue.append(contentsOf: children(e)) }
+        }
+        return main
+    }
+
+    /// The text pieces inside `roots`, in reading order, and where `start` begins
+    /// among them (nil when it isn't there any more).
+    private func textRuns(in roots: [AXUIElement], from start: AXUIElement? = nil) -> TextRunLocator.Page? {
         var runs: [TextRunLocator.Run] = []
         var text = ""
         var length = 0
@@ -2318,7 +2393,7 @@ extension TextGrabber {
             length += n + 1
         }
         roots.forEach(walk)
-        return runs.isEmpty ? nil : (runs, text, cursor ?? 0)
+        return runs.isEmpty ? nil : (runs, text, start == nil ? 0 : cursor)
     }
 
     /// A web page: the text pieces of the post or message holding the start
@@ -2326,28 +2401,26 @@ extension TextGrabber {
     func webLocator(web: AXUIElement, start marker: CFTypeRef?, element hint: AXUIElement?, wholePage: Bool) -> WordLocator {
         var pid: pid_t = 0
         AXUIElementGetPid(web, &pid)
-        // The area the text was found in the first time. The tapped element can be
-        // gone later (the page rebuilds its text as it scrolls); without this,
-        // the highlight was then lost for the rest of the reading.
-        var area: AXUIElement?
         return TextRunLocator(grabber: self, pid: pid, viewport: { [weak self] in self?.visibleFrame(of: web) }) { [self] in
-            let fromMarker = marker.flatMap { paramValue(web, "AXUIElementForTextMarker", $0) }
-                .flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
-            // The element tapped decides the area: a paragraph's start position is
-            // often reported as the end of the element before it — sometimes the
-            // previous reply, whose article then hid everything being read.
-            guard let start = hint ?? fromMarker else { return nil }
-            if wholePage { return textRuns(in: [web], from: start) }
             // The area reading covers (the reply, or the whole conversation, as set);
-            // failing that, the conversation area — never the whole window, whose
+            // failing that, the conversation area — never the whole window first, whose
             // sidebar and history used up the walk before the later text.
-            var root = readBoundary(of: start, scope: readScope)
-            if readScope != .page, root.map({ CFEqual($0, web) }) ?? true { root = readBoundary(of: start, scope: .conversation) }
-            if let root, let page = textRuns(in: [root], from: start) {
-                area = root
-                return page
+            func tapped() -> TextRunLocator.Page? {
+                let fromMarker = marker.flatMap { paramValue(web, "AXUIElementForTextMarker", $0) }
+                    .flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+                // The element tapped decides the area: a paragraph's start position is
+                // often reported as the end of the element before it — sometimes the
+                // previous reply, whose article then hid everything being read.
+                guard let start = hint ?? fromMarker else { return nil }
+                if wholePage { return textRuns(in: [web], from: start) }
+                var root = readBoundary(of: start, scope: readScope)
+                if readScope != .page, root.map({ CFEqual($0, web) }) ?? true { root = readBoundary(of: start, scope: .conversation) }
+                return root.flatMap { textRuns(in: [$0], from: start) } ?? textRuns(in: [web], from: start)
             }
-            return textRuns(in: [area ?? web], from: start)
+            // The tapped element goes when the page redraws its text (chats do as
+            // they scroll). The area it was in goes too, so that is looked up again:
+            // holding on to it lost the highlight for the rest of the reading.
+            return [tapped] + rebuiltAreas(web)
         }
     }
 
@@ -2423,6 +2496,14 @@ extension TextGrabber {
         }
         walk(web, "")
         return out + "\n texts at point (\(n) visited):\n   " + hits.suffix(6).joined(separator: "\n   ")
+    }
+
+    /// Test only: a locator that knows none of the page's elements, as after a rebuild.
+    func rebuiltLocatorForTest(_ el: AXUIElement) -> TextRunLocator? {
+        guard let web = ancestor(of: el, role: "AXWebArea") else { return nil }
+        var pid: pid_t = 0
+        AXUIElementGetPid(web, &pid)
+        return TextRunLocator(grabber: self, pid: pid, viewport: { [weak self] in self?.visibleFrame(of: web) }) { [self] in rebuiltAreas(web) }
     }
 
     func grabForTest(_ el: AXUIElement) -> Grab? {

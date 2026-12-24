@@ -1335,6 +1335,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         .appendingPathComponent("../../Tests/pages/long.html").standardized
                     web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
                     w.orderFrontRegardless()
+                    // "rebuild": the text sits in one area, like a chat's message list.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        if value.hasPrefix("rebuild") {
+                            web.evaluateJavaScript("document.body.innerHTML = '<main>' + document.body.innerHTML + '</main>'; 1")
+                        }
+                    }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
                         let me = ProcessInfo.processInfo.processIdentifier
                         self.grabber.enableWebAccessibility(pid: me)
@@ -1345,6 +1351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 Log.write("follow-own: no page text"); DispatchQueue.main.async { w.close() }; return
                             }
                             DispatchQueue.main.async {
+                                if value.hasPrefix("rebuild") { Self.rebuildPage(web, blank: value == "rebuild-blank" ? 1.5 : 0) }
                                 Log.write("follow-own: pointer over the page: \(NSMouseInRect(NSEvent.mouseLocation, w.frame, false))")
                                 self.reader.testMuted = true
                                 self.reader.read(g.text + "\n" + (g.after ?? ""), source: "muted test", quiet: true, locator: gl)
@@ -1589,12 +1596,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         if hit == nil { sleep(1) }
                     }
                     guard let el = hit,
-                          var g = self.grabber.grabForTest(el), let loc = g.locator else { Log.write("follow-test: no grab"); return }
+                          var g = self.grabber.grabForTest(el),
+                          // "App|needle|rebuilt": as if every element known at the tap were gone.
+                          let loc = value.hasSuffix("|rebuilt") ? self.grabber.rebuiltLocatorForTest(el) : g.locator
+                    else { Log.write("follow-test: no grab"); return }
                     let s = DispatchQueue.main.sync { self.settings }
                     g.text = TextUnits.expand(current: g.text, before: g.before ?? "", after: g.after ?? "",
                                               paragraphsBefore: s.paragraphsBefore, paragraphsAfter: s.paragraphsAfter)
                     let text = TextPrep.apply(s.pronunciations, to: TextPrep.clean(g.text, options: s.textOptions))
-                    var found = 0, missed = 0
+                    var found = 0, missed = 0, run = 0, longest = 0
                     let began = Date()
                     defer { Log.write("follow-test: \(Int(Date().timeIntervalSince(began) * 1000 / Double(max(1, found + missed)))) ms per word") }
                     for piece in TextPrep.pieces(text, technical: s.technicalText) where !piece.technical {
@@ -1603,16 +1613,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         for w in SpokenWord.grouped(SpokenWord.estimated(for: piece.text, duration: 10)) {
                             let phrase = ns.substring(with: w.range)
                             let ok = loc.locate(phrase, next: String(ns.substring(from: NSMaxRange(w.range)).prefix(60))) != nil
-                            if ok { found += 1 } else {
-                                if missed == 0, let r = loc as? TextRunLocator { Log.write("follow-test: first miss “\(phrase)” near: \(r.debugContext)") }
+                            if ok { found += 1; run = 0 } else {
+                                run += 1
+                                longest = max(longest, run)
+                                if missed == 0, let r = loc as? TextRunLocator { Log.write("follow-test: first miss \(Log.quote(phrase)) near: \(Log.quote(r.debugContext))") }
                                 missed += 1
                             }
                             line += ok ? phrase + " " : "[\(phrase)] "
                         }
-                        Log.write("follow-test: \(line)")
+                        Log.write("follow-test: \(Log.quote(line))")
                     }
                     Log.write("follow-test: visible \(loc.visibleArea().map { "\($0)" } ?? "unknown"), text below ends at \(loc.visibleArea().flatMap { loc.pageBottom(below: $0) }.map { "\(Int($0))" } ?? "none"); \(loc.debugView)")
-                    Log.write("follow-test: \(found) found, \(missed) missed")
+                    Log.write("follow-test: \(found) found, \(missed) missed, at most \(longest) in a row")
                 }
             case "--scroll-test":
                 // "App|needle": glides that app's page 150 px up and back with
@@ -2054,6 +2066,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     Log.write("demo: saved \(movie.path)")
                 }
             }, onInterrupt: nil)
+        }
+    }
+
+    /// Throws the page's text away and builds it again every 4 seconds, as chat
+    /// apps do when their message list redraws. `blank`: seconds without text in between.
+    private static func rebuildPage(_ web: WKWebView, blank: Double) {
+        for t in stride(from: 4.0, through: 20.0, by: 4.0) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) {
+                web.evaluateJavaScript("""
+                    (() => { const y = scrollY, html = document.body.innerHTML;
+                      document.body.innerHTML = '<main><p>Loading</p></main>';
+                      setTimeout(() => { document.body.innerHTML = html; scrollTo(0, y); }, \(Int(blank * 1000)));
+                      return 1; })()
+                    """) { _, _ in Log.write("follow-own: page rebuilt") }
+            }
         }
     }
     #endif

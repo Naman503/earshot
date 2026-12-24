@@ -242,6 +242,38 @@ final class WordFinderTests: XCTestCase {
         XCTAssertFalse(f.resume(after: "not on the page"))
         XCTAssertNil(f.locate("—", next: ""))
     }
+
+    /// The page was rebuilt and nothing says where reading was: starting from
+    /// the top used to settle on an earlier repeat of the same words.
+    func testLostWaitsForAPhraseThatStandsOnce() {
+        var f = WordFinder(text: page, cursor: nil)
+        XCTAssertNil(f.locate("says", next: "the build passed and the app"))
+        XCTAssertTrue(f.lost)
+        XCTAssertGreaterThanOrEqual(speak(paragraph(40), &f), 18)
+        XCTAssertFalse(f.lost)
+        XCTAssertGreaterThan(f.cursor, end(of: 40))
+        XCTAssertLessThan(f.cursor, end(of: 41))
+    }
+
+    /// The same message twice in a chat: never sure, so the later one.
+    func testLostSettlesForTheLastOfTwins() {
+        let twin = "This very message was sent two times in the same chat, word for word, by the same person on one day."
+        let text = twin + "\n" + page + "\n" + twin
+        var f = WordFinder(text: text, cursor: nil)
+        XCTAssertGreaterThanOrEqual(speak(twin, &f), 8)
+        XCTAssertEqual(f.cursor, (text as NSString).length - 1)
+    }
+
+    func testAnAnchorThatStandsTwice() {
+        let text = "one two three four five\n" + page + "\none two three four five six"
+        var known = WordFinder(text: text, cursor: 0)
+        XCTAssertTrue(known.resume(after: "three four five"))
+        XCTAssertLessThan(known.cursor, 30)
+        var lost = WordFinder(text: text, cursor: nil)
+        XCTAssertTrue(lost.resume(after: "three four five"))
+        XCTAssertGreaterThan(lost.cursor, 1000)
+        XCTAssertFalse(lost.lost)
+    }
 }
 
 final class ReplyAskTests: XCTestCase {

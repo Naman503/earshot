@@ -12,25 +12,38 @@ public struct WordFinder {
     /// Words in a row that couldn't be placed.
     public private(set) var misses = 0
 
+    /// Nothing says where reading is in this text (the page was rebuilt and the
+    /// words before it aren't there): only a phrase that settles it counts.
+    public private(set) var lost = false
+
     /// The voice skipped: the next word can be anywhere on the page.
     public private(set) var jumped = false
 
     /// Misses in a row before looking beyond the lines around the last word.
     static let lostAfter = 3
+    /// Misses in a row before a lost finder takes a phrase that stands on the page twice.
+    static let settleAfter = 8
 
-    public init(text: String = "", cursor: Int = 0) {
+    /// `cursor`: where reading starts; nil when that isn't known.
+    public init(text: String = "", cursor: Int? = 0) {
         self.text = text as NSString
-        self.cursor = min(max(cursor, 0), self.text.length)
+        self.cursor = min(max(cursor ?? 0, 0), self.text.length)
+        lost = cursor == nil
     }
 
     /// Carries on right after `anchor`, the text that came just before (the
-    /// page was rebuilt mid-reading). False when it isn't in the text.
+    /// page was rebuilt mid-reading). Where it stands twice, the first one from
+    /// the cursor on counts, or the last one when lost: chats are read near
+    /// their end. False when it isn't in the text.
     @discardableResult
     public mutating func resume(after anchor: String) -> Bool {
-        let r = text.range(of: anchor)
+        var r = lost ? text.range(of: anchor, options: .backwards)
+                     : text.range(of: anchor, range: span(from: cursor, text.length))
+        if r.location == NSNotFound { r = text.range(of: anchor, options: .backwards) }
         guard r.location != NSNotFound else { return false }
         cursor = NSMaxRange(r)
         started = true
+        lost = false
         misses = 0
         return true
     }
@@ -45,7 +58,8 @@ public struct WordFinder {
         let words = Self.cores(phrase)
         guard let first = words.first else { return nil }
         let after = Array(words.dropFirst()) + Self.cores(next).prefix(3)
-        guard var range = place(first, then: after) else {
+        let far = Array(words.dropFirst()) + Self.cores(next).prefix(Self.farWords)
+        guard var range = place(first, then: after, far: far) else {
             misses += 1
             return nil
         }
@@ -77,8 +91,17 @@ public struct WordFinder {
         return NSRange(location: lo, length: end - lo)
     }
 
-    private mutating func place(_ word: String, then after: [String]) -> NSRange? {
-        if jumped, after.count >= 3, let r = nearest(word, then: after) {
+    /// Words after it that must match too before going far for a word.
+    private static let farWords = 4
+
+    private mutating func place(_ word: String, then after: [String], far: [String]) -> NSRange? {
+        if lost {
+            guard let r = settled(word, then: far) else { return nil }
+            lost = false
+            jumped = false
+            return r
+        }
+        if jumped, after.count >= 3, let r = nearest(word, then: far) {
             jumped = false
             return r
         }
@@ -99,34 +122,45 @@ public struct WordFinder {
         // it's written, or left out. Only then look over the whole page, and
         // only for a phrase long enough to be sure of: on a single miss this
         // made the highlight jump to a repeated phrase.
-        if misses >= Self.lostAfter, after.count >= 3, let r = nearest(word, then: after) { return r }
+        if misses >= Self.lostAfter, after.count >= 3, let r = nearest(word, then: far) { return r }
         // Nothing confirmed: accept only a match right next to where we are.
         return wholeWord(word, in: span(from: cursor, 40))
     }
 
+    /// The one place on the page where the whole phrase stands. If it keeps
+    /// standing in several, the last: chats are read near their end.
+    private func settled(_ word: String, then far: [String]) -> NSRange? {
+        guard !far.isEmpty,
+              let last = search(word, then: far, in: span(from: 0, text.length), backwards: true, strict: true, depth: Self.farWords)
+        else { return nil }
+        if misses >= Self.settleAfter, far.count >= 3 { return last }
+        let first = search(word, then: far, in: span(from: 0, text.length), strict: true, depth: Self.farWords)
+        return first == last ? last : nil
+    }
+
     /// The closest place, either way, where the whole phrase stands.
-    private func nearest(_ word: String, then after: [String]) -> NSRange? {
-        let ahead = search(word, then: after, in: span(from: cursor, text.length), strict: true)
-        let behind = search(word, then: after, in: span(before: cursor, cursor), backwards: true, strict: true)
+    private func nearest(_ word: String, then far: [String]) -> NSRange? {
+        let ahead = search(word, then: far, in: span(from: cursor, text.length), strict: true, depth: Self.farWords)
+        let behind = search(word, then: far, in: span(before: cursor, cursor), backwards: true, strict: true, depth: Self.farWords)
         guard let ahead, let behind else { return ahead ?? behind }
         return ahead.location - cursor <= cursor - NSMaxRange(behind) ? ahead : behind
     }
 
-    private func search(_ word: String, then after: [String], in window: NSRange, backwards: Bool = false, strict: Bool) -> NSRange? {
+    private func search(_ word: String, then after: [String], in window: NSRange, backwards: Bool = false, strict: Bool, depth: Int = 3) -> NSRange? {
         var rest = window
         while rest.length > 0, let r = wholeWord(word, in: rest, backwards: backwards) {
-            if follows(after, from: NSMaxRange(r), strict: strict) { return r }
+            if follows(after, from: NSMaxRange(r), strict: strict, depth: depth) { return r }
             rest = Self.remainder(of: rest, past: r, backwards: backwards)
         }
         return nil
     }
 
-    /// Strict: the next words (up to three) come straight after, as a phrase.
+    /// Strict: the next words (up to `depth`) come straight after, as a phrase.
     /// Loose: at least two of them come soon after, in order.
-    private func follows(_ words: [String], from start: Int, strict: Bool) -> Bool {
+    private func follows(_ words: [String], from start: Int, strict: Bool, depth: Int) -> Bool {
         guard !words.isEmpty else { return true }
         var at = start, hits = 0
-        for w in words.prefix(strict ? 3 : 4) {
+        for w in words.prefix(strict ? depth : 4) {
             guard let r = wholeWord(w, in: span(from: at, strict ? w.utf16.count + 8 : 60)) else {
                 if strict { return false }
                 continue
