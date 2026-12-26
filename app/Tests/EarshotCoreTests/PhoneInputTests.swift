@@ -46,5 +46,9 @@ final class PhoneInputTests: XCTestCase {
         let modes = [now, m(1280, 800, 2), m(1920, 1200, 1), m(2048, 1330, 1, 120), m(2048, 1330, 1), m(2294, 1490, 1), m(1147, 745, 2)]
         XCTAssertEqual(ScreenMode.fast(from: modes, now: now), 4)
         XCTAssertNil(ScreenMode.fast(from: [now, m(1280, 800, 2)], now: now))
+        // The middle size: nearest to half the pixels.
+        let more = modes + [m(2704, 1756, 1, 120), m(2704, 1756, 1), m(3024, 1964, 1)]
+        XCTAssertEqual(ScreenMode.fast(from: more, now: now, half: true), 8)
+        XCTAssertEqual(ScreenMode.fast(from: more, now: now), 4)
     }
 }

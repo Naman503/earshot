@@ -286,14 +286,17 @@ enum PhoneKeys {
 enum FastMode {
     private static let fadeKey = "fastModeTurnedFadeOn"
     private static var saved: (display: CGDirectDisplayID, mode: CGDisplayMode, fast: CGDisplayMode)?
-    private(set) static var on = false
+    enum Size: String { case medium, small }
+    private(set) static var size: Size?
+    static var on: Bool { size != nil }
 
-    static func set(_ want: Bool) {
-        guard want != on else { return }
-        on = want
-        if want {
-            shrink()
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+    static func set(_ want: Size?) {
+        guard want != size else { return }
+        let wasOn = on
+        size = want
+        if let want {
+            shrink(to: want)
+            if !wasOn, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 UserDefaults.standard.set(true, forKey: fadeKey)
                 setFade(true)
             }
@@ -305,7 +308,7 @@ enum FastMode {
             }
             restoreFade()
         }
-        Log.write("fast mode: \(want ? "on" : "off")")
+        Log.write("fast mode: \(want?.rawValue ?? "off")")
     }
 
     /// At launch: a crash can leave the fade on (the screen size goes back by itself).
@@ -315,15 +318,17 @@ enum FastMode {
         setFade(false)
     }
 
-    private static func shrink() {
+    private static func shrink(to size: Size) {
         let d = CGMainDisplayID()
-        guard let now = CGDisplayCopyDisplayMode(d),
+        guard var now = CGDisplayCopyDisplayMode(d),
               let all = CGDisplayCopyAllDisplayModes(d, [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary) as? [CGDisplayMode] else { return }
+        // Already shrunk by us: choose from the size before, which is also the one to go back to.
+        if let s = saved, s.display == d, s.fast.ioDisplayModeID == now.ioDisplayModeID { now = s.mode }
         let usable = all.filter { $0.isUsableForDesktopGUI() }
         func plain(_ m: CGDisplayMode) -> ScreenMode {
             ScreenMode(width: m.width, height: m.height, pixelWidth: m.pixelWidth, pixelHeight: m.pixelHeight, refresh: m.refreshRate)
         }
-        guard let i = ScreenMode.fast(from: usable.map(plain), now: plain(now)) else {
+        guard let i = ScreenMode.fast(from: usable.map(plain), now: plain(now), half: size == .medium) else {
             Log.write("fast mode: no smaller screen size of this shape"); return
         }
         if apply(usable[i], to: d) { saved = (d, now, usable[i]) }

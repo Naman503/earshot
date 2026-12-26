@@ -126,6 +126,18 @@ final class PhoneLink {
         }
     }
 
+    /// What Earshot is doing, for the phone's one reading button.
+    func setReading(_ state: String) {
+        queue.async {
+            guard self.reading != state else { return }
+            self.reading = state
+            self.broadcast(self.readingFrame)
+        }
+    }
+
+    private var reading = "idle"   // queue only
+    private var readingFrame: Data { PhoneLinkWire.json("E", ["state": reading]) }
+
     /// Queue only.
     private var desktopFrame: Data {
         PhoneLinkWire.json("D", ["at": desktop?.at ?? 0, "count": desktop?.count ?? 0])
@@ -297,6 +309,7 @@ final class PhoneLink {
                                                     "screenW": screen.width, "screenH": screen.height,
                                                     "audioFrom": mode.rawValue,
                                                     "nonce": client.nonce.base64EncodedString()]), to: client)
+                self.send(self.readingFrame, to: client)
                 self.desktop = nil   // may be old: nobody was connected
                 self.desktopQueue.async { self.checkDesktop() }
                 Log.write("phone link: \(ip) connected")
@@ -306,7 +319,7 @@ final class PhoneLink {
                     self.endControl(client)
                     self.countChanged()
                     // Back within seconds is a hiccup: don't flick the screen size.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { if !self.connected { FastMode.set(false) } }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { if !self.connected { FastMode.set(nil) } }
                 }
             default: break
             }
@@ -363,9 +376,10 @@ final class PhoneLink {
             askToAllow(key, client)
         case "Q":
             guard client.control, let on = obj["fast"] as? Bool else { return }
+            let size = FastMode.Size(rawValue: obj["size"] as? String ?? "") ?? .small
             DispatchQueue.main.async {
                 guard self.connected else { return }
-                FastMode.set(on)
+                FastMode.set(on ? size : nil)
                 self.queue.async { self.tellControl(client) }
             }
         case "R":
@@ -522,7 +536,7 @@ final class PhoneLink {
     /// From Earshot's menu: no phone may control the Mac until it's allowed again. Main thread.
     func forgetPhones() {
         PhoneKeys.forgetAll()
-        FastMode.set(false)
+        FastMode.set(nil)
         queue.async {
             for c in self.clients.values where c.control {
                 self.endControl(c)

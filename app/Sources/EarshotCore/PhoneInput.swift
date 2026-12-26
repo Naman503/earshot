@@ -99,7 +99,8 @@ public struct ScreenMode: Equatable {
 
     /// The smallest picture that has the same shape, is at least as roomy as now (so no
     /// window is squeezed) and has at most 60% of the pixels. Nil when there is none.
-    public static func fast(from modes: [ScreenMode], now: ScreenMode) -> Int? {
+    /// `half`: the one nearest to half the pixels instead, sharper but slower.
+    public static func fast(from modes: [ScreenMode], now: ScreenMode, half: Bool = false) -> Int? {
         let shape = Double(now.height) / Double(max(1, now.width))
         let pixels = now.pixelWidth * now.pixelHeight
         return modes.indices.filter { i in
@@ -109,7 +110,8 @@ public struct ScreenMode: Equatable {
                 && Double(m.pixelWidth * m.pixelHeight) <= 0.6 * Double(pixels)
         }.min { a, b in
             let (x, y) = (modes[a], modes[b])
-            let (px, py) = (x.pixelWidth * x.pixelHeight, y.pixelWidth * y.pixelHeight)
+            var (px, py) = (x.pixelWidth * x.pixelHeight, y.pixelWidth * y.pixelHeight)
+            if half { (px, py) = (abs(px - pixels / 2), abs(py - pixels / 2)) }
             return px != py ? px < py : abs(x.refresh - 60) < abs(y.refresh - 60)
         }
     }

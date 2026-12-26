@@ -350,6 +350,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Phone link
 
     private var audioFromSink: AnyCancellable?
+
+    private var readingSink: AnyCancellable?
     private var silenceRelease: DispatchWorkItem?
 
     /// Earshot's voice and highlight straight to the RustDesk Phone app (PhoneLink),
@@ -365,6 +367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         link.onChange = { [weak self] in self?.phoneLinkChanged() }
         link.start(mode: settings.audioFrom)
         audioFromSink = settings.$audioFrom.dropFirst().sink { PhoneLink.shared.setMode($0) }
+        readingSink = reader.$state.sink { PhoneLink.shared.setReading("\($0)") }
     }
 
     private func phoneLinkChanged() {
@@ -403,7 +406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func forgetPhones() { PhoneLink.shared.forgetPhones() }
 
     func applicationWillTerminate(_ note: Notification) {
-        FastMode.set(false)
+        FastMode.set(nil)
         MacSilencer.release()
         PhoneMode.teardown()
         reader.stop()
