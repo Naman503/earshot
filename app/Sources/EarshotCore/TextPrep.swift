@@ -45,6 +45,7 @@ public enum TextPrep {
         // treat them as breaks so menus don't run into the article.
         var s = text.replacingOccurrences(of: "\u{FFFC}", with: "\n")
         // Screen-reader labels chat apps put before each message.
+        s = dropCompactPrompts(s)
         s = dropChatLabels(s)
         s = dropHookNotes(s)
         // Hidden keyboard hints chat apps give screen readers.
@@ -71,6 +72,40 @@ public enum TextPrep {
             .filter { !$0.isEmpty }
         return paragraphs.joined(separator: "\n")
     }
+
+    /// The "/compact …" message typed to shorten a Claude session: an
+    /// instruction to Claude, never worth hearing when a reading runs on past
+    /// the reply above it. Goes: the message after its "You said:" label, a
+    /// line that is only "/compact", and the user's usual instructions wherever
+    /// they show (each sentence on its own, as a reading can start at either).
+    /// A sentence that merely mentions /compact stays.
+    static func dropCompactPrompts(_ text: String) -> String {
+        var s = text
+        if s.contains("/compact") {
+            func flat(_ line: String) -> String { line.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+            var typed = ""  // the labelled message, while its own lines follow
+            s = s.components(separatedBy: "\n").filter { line in
+                let t = flat(line)
+                if let r = t.range(of: #"^You (said|wrote): /compact\b"#, options: .regularExpression) {
+                    typed = "/compact" + t[r.upperBound...]
+                    return false
+                }
+                if t.isEmpty || t == "/compact" { return t.isEmpty }
+                if !typed.isEmpty, typed.contains(t) || t.hasPrefix(typed) { return false }
+                typed = ""
+                return true
+            }.joined(separator: "\n")
+        }
+        for sentence in compactSentences {
+            s = s.replacingOccurrences(of: sentence, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        return s
+    }
+
+    private static let compactSentences: [String] = [
+        #"['"‘“]?(?:/compact\s+)?Keep,\s+in\s+full:\s+what\s+the\s+user\s+asked\s+for\s+and\s+still\s+wants,[^.]{0,500}?errors\s+already\s+solved\.[ \t]*"#,
+        #"Drop\s+raw\s+tool\s+output,\s+file\s+contents\s+that\s+can\s+be\s+read\s+again,\s+and\s+dead\s+ends\s+beyond\s+one\s+line\s+each\.?['"’”]?"#,
+    ]
 
     /// Chat apps put a hidden heading before each message, "Claude responded:
     /// <its first sentence>". When the message itself follows, the heading only

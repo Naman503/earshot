@@ -632,6 +632,35 @@ final class HookNoteTests: XCTestCase {
     }
 }
 
+final class CompactPromptTests: XCTestCase {
+    let keep = "Keep, in full: what the user asked for and still wants, their standing rules and preferences, every decision with its reason, any question still waiting for their answer, what is done and verified versus not, open steps in order, exact file paths, branch names, ids and commands needed to go on, and errors already solved."
+    let drop = "Drop raw tool output, file contents that can be read again, and dead ends beyond one line each."
+
+    func testDropsTheUsualPrompt() {
+        let full = "/compact \(keep) \(drop)"
+        XCTAssertEqual(TextPrep.clean("All done.\nYou said: \(full)\n\(full)\nNext reply."), "All done.\nNext reply.")
+        // The command and its text as separate elements, as the Claude app has them.
+        XCTAssertEqual(TextPrep.clean("All done.\nYou said: \(full)\n/compact\n \(keep) \(drop)\nNext reply."), "All done.\nNext reply.")
+        XCTAssertEqual(TextPrep.clean("All done.\n/compact\u{FFFC} \(keep) \(drop)"), "All done.")
+        // Reading from either sentence, quoted, or wrapped over lines.
+        XCTAssertEqual(TextPrep.clean("\(drop)\nNext reply."), "Next reply.")
+        XCTAssertEqual(TextPrep.clean("Skip this too\n'\(full)'"), "Skip this too")
+        XCTAssertEqual(TextPrep.clean("Done.\n" + full.replacingOccurrences(of: "in order, ", with: "in order,\n  ")), "Done.")
+    }
+
+    func testDropsOtherTypedCompacts() {
+        XCTAssertEqual(TextPrep.clean("Done.\nYou said: /compact focus on the tests\n/compact focus on the tests\nOn it."), "Done.\nOn it.")
+        XCTAssertEqual(TextPrep.clean("Done.\nYou said: /compact\n/compact\nOn it."), "Done.\nOn it.")
+    }
+
+    func testKeepsOrdinaryMentions() {
+        for text in ["Run /compact when the session gets long.", "/compact shortens a long session.",
+                     "Keep, in full: the invoice and the receipt.", "Drop raw tool output from the log."] {
+            XCTAssertEqual(TextPrep.clean(text), text)
+        }
+    }
+}
+
 final class ShortNameTests: XCTestCase {
     func testAmpersand() { XCTAssertEqual(SessionTranscript.shortName("⏳ 🔄 R & worldwide plan"), "R and worldwide plan") }
 }
