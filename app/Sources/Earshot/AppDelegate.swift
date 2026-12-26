@@ -398,6 +398,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings.audioFrom = mode
     }
 
+    @objc private func stopRoom() { PhoneLink.shared.stopRoom() }
+
     @objc private func forgetPhones() { PhoneLink.shared.forgetPhones() }
 
     func applicationWillTerminate(_ note: Notification) {
@@ -731,6 +733,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let stop = NSMenuItem(title: "Stop the phone controlling this Mac", action: #selector(forgetPhones), keyEquivalent: "")
             stop.target = self
             phoneMenu.addItem(stop)
+        }
+        if PhoneLink.shared.roomOn {
+            let off = NSMenuItem(title: "Turn off the camera and microphone for the phone", action: #selector(stopRoom), keyEquivalent: "")
+            off.target = self
+            phoneMenu.addItem(off)
         }
         phone.submenu = phoneMenu
         menu.addItem(phone)

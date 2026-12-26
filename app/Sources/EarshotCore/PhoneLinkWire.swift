@@ -14,7 +14,14 @@ import Foundation
 /// - `F` flush (JSON): `{"pos":…}`: reading stopped or jumped; drop unplayed audio and hide the box.
 /// - `M` mode (JSON): `{"audioFrom":"phone"|"mac"}`.
 /// - `Z` screen size changed (JSON): `{"screenW":…,"screenH":…}`.
-/// - `G` control (JSON): `{"control":"on"|"ask"|"off","fast":…}`.
+/// - `G` control (JSON): `{"control":"on"|"ask"|"off","fast":…,"stops":…}`.
+/// - `D` desktop (JSON): `{"at":…,"count":…}`: the one showing, from 0 at the left. Count 0: not known.
+///
+/// - `R` room (JSON): `{"camera":…,"mic":…,"n":…,"stops":…}`; `n` is the request it answers, `stops`
+///   goes up when the camera and microphone are turned off on the Mac. Each is `off`, `ask` (macOS is asking on the Mac's
+///   screen), `starting`, `on`, `denied` or `none` (no such device).
+/// - `V` a camera picture: JPEG. Only to a phone that asked for it.
+/// - `L` the microphone, laid out as `A`. Only to a phone that asked for it.
 ///
 /// Phone → Mac
 /// - `S` set (JSON): `{"audioFrom":"phone"|"mac"}`.
@@ -23,6 +30,9 @@ import Foundation
 /// - `K` ask to be allowed (JSON): `{"key":…}`: 32 random bytes the phone keeps.
 /// - `I` input (JSON, see PhoneInput): only once control is on.
 /// - `Q` Fast mode (JSON): `{"fast":…}`: only once control is on.
+/// - `R` room (JSON): `{"camera":true|false,"mic":true|false,"n":…,"stops":…}`: only once control is
+///   on. Refused with an old `stops`: sent before the phone knew it was turned off on the Mac.
+/// - `Y` a camera picture arrived (empty): the Mac sends no other before that.
 /// (Binary values are base64.)
 public enum PhoneLinkWire {
     public static let port: UInt16 = 47120
@@ -55,6 +65,15 @@ public enum PhoneLinkWire {
         }
         pcm.withUnsafeBytes { payload.append(contentsOf: $0) }
         return frame("A", payload)
+    }
+
+    /// Microphone sound, already 16-bit little-endian mono at `rate`.
+    public static func microphone(position: Int64, pcm: Data) -> Data {
+        var payload = Data(capacity: 8 + pcm.count)
+        var p = UInt64(bitPattern: position).bigEndian
+        withUnsafeBytes(of: &p) { payload.append(contentsOf: $0) }
+        payload.append(pcm)
+        return frame("L", payload)
     }
 
     /// Splits complete frames off the front of `buffer`. Throws on a frame too big to be ours.

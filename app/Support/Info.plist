@@ -24,7 +24,11 @@
 	<true/>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Earshot turns other apps down while it reads to you, then back up.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Earshot shows this Mac's camera on your phone while you have it switched on there.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Earshot plays this Mac's microphone on your phone while you have Listen switched on there.</string>
 </dict>
 </plist>

@@ -35,7 +35,12 @@ final class PhoneLink {
         var pending = 0          // bytes handed to the network, not yet sent
         var skipping = false
         let nonce = PhoneKeys.nonce()
-        var control = false      // proved it holds the key: may move, click and type
+        /// Proved it holds the key: may move, click and type, and use the camera and microphone.
+        var control = false
+        var room = Set<RoomCapture.Part>()   // what it has switched on
+        var roomRequest = 0                  // the last one's number, echoed in the answers
+        var pictureOnTheWay = false
+        var heardAt = ProcessInfo.processInfo.systemUptime
         init(_ c: NWConnection, ip: String) { connection = c; self.ip = ip }
     }
 
@@ -49,6 +54,13 @@ final class PhoneLink {
     private var position: Int64 = 0        // samples sent since the link opened (queue only)
     private var refusedLogged = Set<String>()
     private var timers: [DispatchSourceTimer] = []
+    /// Its own: the window server can be slow to answer, and audio mustn't wait for it.
+    private let desktopQueue = DispatchQueue(label: "earshot.phone-link.desktop", qos: .userInitiated)
+    private var desktop: DesktopPlace?      // queue only: what the phones were last told
+    private var roomStates: [RoomCapture.Part: RoomCapture.State] = [:]   // queue only
+    private var heard: Int64 = 0            // queue only: microphone samples sent
+    /// Queue only. Goes up with every stop from the menu; starts anew with every launch.
+    private var roomStops = Int(Date().timeIntervalSince1970)
 
     private let lock = NSLock()
     private var connectedCount = 0         // under lock
@@ -56,6 +68,7 @@ final class PhoneLink {
     private var lastTapAt = 0.0            // under lock: when the last block arrived
     private var mode: AudioFrom = .phone   // under lock
     private var screenSize = CGSize.zero   // under lock: the main display, in points
+    private var roomInUse = false          // under lock
 
     /// More than this waiting for one phone (2 s of audio): skip audio until it catches up.
     private let skipAbove = 2 * 2 * PhoneLinkWire.rate
@@ -82,10 +95,40 @@ final class PhoneLink {
             self.queue.async { self.broadcast(PhoneLinkWire.json("Z", ["screenW": s.width, "screenH": s.height])) }
         }
         FastMode.restoreFade()
+        startRoom()
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in
+            self?.desktopQueue.async { self?.checkDesktop() }
+        }
+        every(1, on: desktopQueue) { self.checkDesktop() }    // added, closed or moved ones: nothing tells us
         queue.async { self.bindIfNeeded() }
         every(30, on: queue) { self.bindIfNeeded() }          // Tailscale up later, or a new address
-        every(2, on: queue) { self.broadcast(PhoneLinkWire.frame("P", Data())) }  // keeps quiet links open
+        every(2, on: queue) {
+            // The phone pings every 3 s. A frozen app or a dead battery doesn't, while the
+            // connection can look alive for minutes: nothing may stay on for that.
+            for c in self.clients.values where ProcessInfo.processInfo.systemUptime - c.heardAt > 12 {
+                Log.write("phone link: nothing from \(c.ip) for 12 s; closing its link")
+                self.close(c)
+            }
+            self.broadcast(PhoneLinkWire.frame("P", Data()))  // keeps quiet links open
+        }
         every(5, on: checkQueue) { self.recheckClients() }
+    }
+
+    /// Desktop queue only.
+    private func checkDesktop() {
+        guard connected else { return }
+        let now = Desktops.place
+        queue.async {
+            guard now != self.desktop else { return }
+            self.desktop = now
+            self.broadcast(self.desktopFrame)
+        }
+    }
+
+    /// Queue only.
+    private var desktopFrame: Data {
+        PhoneLinkWire.json("D", ["at": desktop?.at ?? 0, "count": desktop?.count ?? 0])
     }
 
     private func every(_ seconds: Double, on q: DispatchQueue, _ work: @escaping () -> Void) {
@@ -232,7 +275,7 @@ final class PhoneLink {
         queue.async {
             for c in self.clients.values where gone.contains(c.ip) {
                 Log.write("phone link: \(c.ip) left RustDesk; closing its link")
-                c.connection.cancel()
+                self.close(c)
             }
         }
     }
@@ -254,11 +297,13 @@ final class PhoneLink {
                                                     "screenW": screen.width, "screenH": screen.height,
                                                     "audioFrom": mode.rawValue,
                                                     "nonce": client.nonce.base64EncodedString()]), to: client)
+                self.desktop = nil   // may be old: nobody was connected
+                self.desktopQueue.async { self.checkDesktop() }
                 Log.write("phone link: \(ip) connected")
             case .failed, .cancelled:
                 if self.clients.removeValue(forKey: id) != nil {
                     Log.write("phone link: \(ip) disconnected")
-                    if client.control { PhoneControl.shared.releaseAll() }
+                    self.endControl(client)
                     self.countChanged()
                     // Back within seconds is a hiccup: don't flick the screen size.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 8) { if !self.connected { FastMode.set(false) } }
@@ -270,6 +315,7 @@ final class PhoneLink {
             c.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, done, error in
                 guard let self else { return }
                 if let data, !data.isEmpty {
+                    client.heardAt = ProcessInfo.processInfo.systemUptime
                     do {
                         for f in try parser.feed(data) { self.handle(f.type, f.payload, from: client) }
                     } catch {
@@ -292,6 +338,10 @@ final class PhoneLink {
             PhoneControl.shared.post(input)
             return
         }
+        if type == "Y" {
+            client.pictureOnTheWay = false
+            return
+        }
         guard let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else { return }
         func data(_ k: String) -> Data? { (obj[k] as? String).flatMap { Data(base64Encoded: $0) } }
         switch type {
@@ -299,9 +349,13 @@ final class PhoneLink {
             guard let raw = obj["audioFrom"] as? String, let mode = AudioFrom(rawValue: raw) else { return }
             DispatchQueue.main.async { self.onSetMode?(mode) }
         case "C":
-            let had = client.control
-            client.control = PhoneKeys.proves(data("proof") ?? Data(), nonce: client.nonce, ip: client.ip) && AXIsProcessTrusted()
-            if had, !client.control { PhoneControl.shared.releaseAll() }
+            if PhoneKeys.proves(data("proof") ?? Data(), nonce: client.nonce, ip: client.ip), AXIsProcessTrusted() {
+                client.control = true
+                // The phone keeps one link: an older one is dead.
+                for c in clients.values where c !== client && c.ip == client.ip && c.control { self.close(c) }
+            } else {
+                endControl(client)
+            }
             Log.write("phone control: \(client.control ? "on" : "not allowed yet") for \(client.ip)")
             tellControl(client)
         case "K":
@@ -314,8 +368,103 @@ final class PhoneLink {
                 FastMode.set(on)
                 self.queue.async { self.tellControl(client) }
             }
+        case "R":
+            guard client.control, let camera = obj["camera"] as? Bool, let mic = obj["mic"] as? Bool else { return }
+            client.roomRequest = obj["n"] as? Int ?? 0
+            var room = Set<RoomCapture.Part>()
+            // Sent before the phone knew it was turned off here: that stands.
+            if obj["stops"] as? Int == roomStops {
+                if camera { room.insert(.camera) }
+                if mic { room.insert(.mic) }
+            }
+            if !client.room.contains(.camera) { client.pictureOnTheWay = false }
+            client.room = room
+            updateRoom()
+            tellRoom(client)
         default: break
         }
+    }
+
+    // MARK: Camera and microphone (queue only)
+
+    /// The phone has the Mac's camera or microphone switched on.
+    var roomOn: Bool { lock.withLock { roomInUse } }
+
+    private func startRoom() {
+        let room = RoomCapture.shared
+        room.onState = { part, state in
+            self.queue.async {
+                self.roomStates[part] = state
+                // It stopped by itself: the phone has to switch it on again.
+                if state == .denied || state == .none { self.clients.values.forEach { $0.room.remove(part) } }
+                self.updateRoom()
+                self.clients.values.filter(\.control).forEach(self.tellRoom)
+            }
+        }
+        room.onPicture = { jpeg in
+            self.queue.async {
+                let frame = PhoneLinkWire.frame("V", jpeg)
+                // Only into an empty queue, so Earshot's voice never waits behind pictures.
+                for c in self.clients.values where c.control && c.room.contains(.camera) && !c.pictureOnTheWay && c.pending < 8_000 {
+                    c.pictureOnTheWay = true
+                    self.send(frame, to: c)
+                }
+            }
+        }
+        room.onSound = { pcm in
+            self.queue.async {
+                let frame = PhoneLinkWire.microphone(position: self.heard, pcm: pcm)
+                self.heard += Int64(pcm.count / 2)
+                for c in self.clients.values where c.control && c.room.contains(.mic) && c.pending < 40_000 {   // a picture and 0.2 s
+                    self.send(frame, to: c)
+                }
+            }
+        }
+    }
+
+    /// On while a connected, allowed phone wants it, and never longer.
+    private func updateRoom() {
+        let wanted = clients.values.filter(\.control).reduce(into: Set<RoomCapture.Part>()) { $0.formUnion($1.room) }
+        for part in RoomCapture.Part.allCases { RoomCapture.shared.set(part, wanted.contains(part)) }
+        lock.withLock { roomInUse = !wanted.isEmpty }
+    }
+
+    private func tellRoom(_ client: Client) {
+        func state(_ p: RoomCapture.Part) -> String {
+            let s = roomStates[p] ?? .off
+            // Another phone's camera isn't this one's; a refusal is everybody's.
+            if !client.room.contains(p) { return s == .denied || s == .none ? s.rawValue : "off" }
+            return s == .off || s == .denied || s == .none ? "starting" : s.rawValue
+        }
+        send(PhoneLinkWire.json("R", ["camera": state(.camera), "mic": state(.mic),
+                                      "n": client.roomRequest, "stops": roomStops]), to: client)
+    }
+
+    /// From Earshot's menu.
+    func stopRoom() {
+        queue.async {
+            self.roomStops += 1
+            for c in self.clients.values where c.control {
+                c.room = []
+                self.tellRoom(c)
+            }
+            self.updateRoom()
+        }
+    }
+
+    /// Ends a link. What it had on stops now: the network can take long to call it closed.
+    private func close(_ client: Client) {
+        endControl(client)
+        client.connection.cancel()
+    }
+
+    /// The phone left or may no longer control the Mac: everything it had on stops.
+    private func endControl(_ client: Client) {
+        guard client.control else { return }
+        client.control = false
+        client.room = []
+        PhoneControl.shared.releaseAll()
+        updateRoom()
     }
 
     // MARK: Control from the phone
@@ -327,7 +476,7 @@ final class PhoneLink {
     /// `off`: Earshot itself lacks Accessibility.
     private func tellControl(_ client: Client) {
         let state = !AXIsProcessTrusted() ? "off" : client.control ? "on" : "ask"
-        send(PhoneLinkWire.json("G", ["control": state, "fast": FastMode.on]), to: client)
+        send(PhoneLinkWire.json("G", ["control": state, "fast": FastMode.on, "stops": roomStops]), to: client)
     }
 
     /// The phone asks once to be allowed; only a click on the Mac's own screen can say yes.
@@ -340,7 +489,7 @@ final class PhoneLink {
             let code = PhoneCode.of(key, nonce: client.nonce)
             let alert = NSAlert()
             alert.messageText = "Let your phone control this Mac? Its number is \(code)"
-            alert.informativeText = "Taps, typing and desktop switches from the RustDesk Phone app then no longer wait for the picture. Allow this only if you just tapped Fast lane and your phone shows the same number, \(code). You can undo it in Earshot's menu."
+            alert.informativeText = "Taps, typing and desktop switches from the RustDesk Phone app then no longer wait for the picture, and the phone can switch on this Mac's camera and microphone. Allow this only if you just tapped Fast lane and your phone shows the same number, \(code). You can undo it in Earshot's menu."
             let allow = alert.addButton(withTitle: "Allow")
             let no = alert.addButton(withTitle: "Don't Allow")
             allow.keyEquivalent = ""     // a stray Return must not say yes
@@ -359,8 +508,7 @@ final class PhoneLink {
                 if yes, self.clients.values.contains(where: { $0 === client }), PhoneKeys.allow(key, ip: client.ip) {
                     // The key replaces this phone's old one: whoever got in with that is out.
                     for c in self.clients.values where c.ip == client.ip && c !== client && c.control {
-                        c.control = false
-                        PhoneControl.shared.releaseAll()
+                        self.endControl(c)
                         self.tellControl(c)
                     }
                     client.control = true
@@ -377,8 +525,7 @@ final class PhoneLink {
         FastMode.set(false)
         queue.async {
             for c in self.clients.values where c.control {
-                c.control = false
-                PhoneControl.shared.releaseAll()
+                self.endControl(c)
                 self.tellControl(c)
             }
         }
@@ -395,12 +542,14 @@ final class PhoneLink {
         client.pending += data.count
         if client.pending > dropAbove {
             Log.write("phone link: \(client.ip) stopped reading; closing its link")
-            client.connection.cancel()
+            close(client)
             return
         }
         client.connection.send(content: data, completion: .contentProcessed { [weak self] error in
-            self?.queue.async { client.pending -= data.count }
-            if error != nil { client.connection.cancel() }
+            self?.queue.async {
+                client.pending -= data.count
+                if error != nil { self?.close(client) }
+            }
         })
     }
 

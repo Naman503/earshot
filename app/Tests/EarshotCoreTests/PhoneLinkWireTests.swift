@@ -20,6 +20,14 @@ final class PhoneLinkWireTests: XCTestCase {
         XCTAssertEqual(pcm, [0, 16384, -32767, 32767])  // 0.5 rounds up; 2 is clipped
     }
 
+    func testMicrophoneIsLaidOutLikeTheVoice() throws {
+        let samples: [Float] = [0, 0.5, -1]
+        let voice = samples.withUnsafeBufferPointer { PhoneLinkWire.audio(position: 77, samples: $0) }
+        let mic = PhoneLinkWire.microphone(position: 77, pcm: Data(voice.dropFirst(5 + 8)))
+        XCTAssertEqual(mic.first, Character("L").asciiValue)
+        XCTAssertEqual(mic.dropFirst(), voice.dropFirst())
+    }
+
     func testOversizedFrameIsRefused() {
         var parser = PhoneLinkWire.Parser()
         let bad = Data([0x41, 0x7F, 0xFF, 0xFF, 0xFF])
