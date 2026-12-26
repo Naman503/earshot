@@ -23,11 +23,21 @@ struct Grab {
     var fromTap: String { tapAt.map { TextUnits.fromSentence(in: text, at: $0) } ?? text }
 }
 
+/// A spoken word's place in the reading: the sentence, and where in its text (UTF-16).
+struct SpokenPlace: Equatable, Sendable {
+    var sentence: Int
+    var range: NSRange
+}
+
 /// Finds where a spoken word is on screen (top-left screen coordinates).
 /// Called off the main thread, one word after another, in reading order.
 protocol WordLocator: AnyObject, Sendable {
     /// `next`: the words spoken right after, to tell apart repeats of a word.
     func locate(_ phrase: String, next: String) -> CGRect?
+    /// All that will be read, sentence by sentence, before the first word.
+    func follow(_ sentences: [String])
+    /// The word at `place` in what `follow` was given (else as `locate`).
+    func locate(at place: SpokenPlace, _ phrase: String, next: String) -> CGRect?
     /// The voice skips to another place: look for the next words on the whole page.
     func expectJump()
     /// Where the last word found is now (after the page scrolled or moved).
@@ -2023,6 +2033,8 @@ extension TextGrabber {
 
 extension WordLocator {
     func expectJump() {}
+    func follow(_ sentences: [String]) {}
+    func locate(at place: SpokenPlace, _ phrase: String, next: String) -> CGRect? { locate(phrase, next: next) }
 }
 
 /// Finds spoken words by searching ahead through the text from where the
@@ -2281,6 +2293,90 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
     }
 
     func remeasure() -> CGRect? { lastRange.flatMap { box(for: $0) } }
+
+    // MARK: Following a whole reading
+
+    /// What's being read (set from the main thread), and where its words are on
+    /// the page as last read.
+    private let reading = OSAllocatedUnfairLock<(sentences: [String], version: Int)?>(initialState: nil)
+    private var map: ReadingMap?
+    /// The `reading` that `map` was made for.
+    private var mapVersion = 0
+    /// Times in a row the page was read again and said just the same.
+    private var sameReads = 0
+
+    func follow(_ sentences: [String]) { reading.withLock { $0 = (sentences, ($0?.version ?? 0) + 1) } }
+
+    func locate(at place: SpokenPlace, _ phrase: String, next: String) -> CGRect? {
+        guard let version = reading.withLock({ $0?.version }) else { return locate(phrase, next: next) }
+        if version != mapVersion {  // another reading, or this one cut differently: line it up anew
+            mapVersion = version
+            map = nil
+            loadedAt = .distantPast
+            emptyReads = 0
+            sameReads = 0
+        }
+        if let box = mapped(place) {
+            emptyReads = 0
+            return box
+        }
+        // The page was rebuilt (scrolled, a new reply), or this part of the text
+        // wasn't on it yet: read it afresh.
+        // A page that stays the same is asked ever less often.
+        let waited = Date().timeIntervalSince(loadedAt)
+        let calm = min(Self.sameWait, Self.calmWait * Double(1 << min(sameReads, 2)))
+        guard waited >= max(emptyReads < Self.quickReads ? Self.quickWait : calm, readTook * 4) else { return nil }
+        return readPage(for: place) ? mapped(place) : nil
+    }
+
+    /// The word's box, if the page still says there what it said when it was read.
+    private func mapped(_ place: SpokenPlace) -> CGRect? {
+        let range: NSRange
+        switch map?.spot(sentence: place.sentence, range: place.range) {
+        case .word(let r), .near(let r): range = r
+        case .missing, nil: return nil
+        }
+        guard let run = runs.first(where: { range.location < $0.start + $0.length }),
+              grabber.elementText(run.element) == text.substring(with: NSRange(location: run.start, length: run.length)),
+              let box = box(for: range) else { return nil }
+        if let last = lastRange, range.location < last.location - 150 || range.location > last.location + 1500 {
+            Log.write("highlight: moved \(range.location - last.location) chars, with the voice, to \(Log.quote(text.substring(with: range)))")
+        }
+        lastRange = range
+        return box
+    }
+
+    /// Reads the page and lines the whole reading up with it: the first area
+    /// that has this word, or else the one with most of the reading.
+    private func readPage(for place: SpokenPlace) -> Bool {
+        guard let sentences = reading.withLock({ $0?.sentences }) else { return false }
+        let began = Date(), again = loadedAt != .distantPast
+        var best: (page: Page, map: ReadingMap)?
+        for area in areas() {
+            guard let page = area() else { continue }
+            let map = ReadingMap(sentences: sentences, page: page.text, start: page.cursor)
+            if best == nil || map.found > best!.map.found { best = (page, map) }
+            if map.spot(sentence: place.sentence, range: place.range) != .missing {
+                best = (page, map)
+                break
+            }
+        }
+        readTook = Date().timeIntervalSince(began)
+        loadedAt = Date()
+        emptyReads += 1
+        let same = best.map { text.isEqual(to: $0.page.text) } ?? false
+        sameReads = same ? sameReads + 1 : 0
+        if !same { lastRange = nil }
+        loaded = best != nil
+        map = best?.map
+        if !again || emptyReads <= Self.quickReads {
+            Log.write("highlight: page read\(again ? " again" : "") in \(Int(readTook * 1000)) ms — \(best.map { "\(Int($0.map.found * 100))% of the reading is on it" } ?? "no text there yet")")
+        }
+        guard let best else { return false }
+        runs = best.page.runs
+        finder = WordFinder(text: best.page.text, cursor: best.page.cursor)
+        return true
+    }
 
     /// Debug: the page text around the current position.
     var debugContext: String {

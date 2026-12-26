@@ -14,7 +14,7 @@ final class HUD {
     private let marker = WordMarker()
     private let finder = DispatchQueue(label: "earshot.words", qos: .userInteractive)
     private var busy = false
-    private var pending: (String, String, WordLocator)?
+    private var pending: (String, String, SpokenPlace?, WordLocator)?
     private var missedSince: Date?
 
     private var scrollMonitor: Any?
@@ -93,12 +93,12 @@ final class HUD {
 
     /// Moves the marker to `word` on the page. Lookups run one at a time off
     /// the main thread; if the page is slow, words in between are skipped.
-    func showWord(_ word: String?, next: String, locator: WordLocator?) {
+    func showWord(_ word: String?, next: String, at place: SpokenPlace? = nil, locator: WordLocator?) {
         guard let word, let locator, settings.highlightWords else {
             if word == nil || locator == nil { hideWord() }
             return
         }
-        pending = (word, next, locator)
+        pending = (word, next, place, locator)
         if lastLocator !== locator { ocrStale = false }
         lastLocator = locator
         findNext()  // even while you scroll: the highlight follows the voice
@@ -286,6 +286,8 @@ final class HUD {
     private func clicked(_ e: NSEvent) {
         guard settings.clickToJump, settings.highlightWords, reader.isActive, sourceInFront,
               e.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+              // A tap with several fingers can arrive as a click too: that's a gesture.
+              !Trackpad.severalFingers(at: e.timestamp),
               e.clickCount == 1, let locator = lastLocator,
               let point = CGEvent(source: nil)?.location else { return }
         // Only clicks on the page being read (OCR words hit-test themselves).
@@ -548,7 +550,7 @@ final class HUD {
     }
 
     private func findNext() {
-        guard !busy, !gliding, let (word, next, locator) = pending else { return }
+        guard !busy, !gliding, let (word, next, place, locator) = pending else { return }
         pending = nil
         busy = true
         // Follow the reading by scrolling — unless you're scrolling (or paged)
@@ -561,7 +563,7 @@ final class HUD {
         // word and drawing it: note how far the ride has gone, to correct by.
         let sentBefore = (tracking?.glide == false) ? tracking?.sent : nil
         finder.async {
-            let box = locator.locate(word, next: next)
+            let box = place.map { locator.locate(at: $0, word, next: next) } ?? locator.locate(word, next: next)
             let view = box != nil && mayScroll ? locator.visibleArea() : nil
             // Near the bottom: where the page's text ends, so a glide never asks
             // for more than the page can move.
@@ -618,7 +620,8 @@ final class HUD {
     private func hideWord() {
         if stats.placed + stats.missed + stats.hidden + stats.scrolled > 0 {
             Log.write("highlight: \(stats.placed) words shown, \(stats.missed) not found, \(stats.hidden) hidden (other app in front), \(stats.scrolled) auto-scrolls (\(stats.waitedForYou) words while you were scrolling)")
-            if let v = lastLocator?.debugView { Log.write("highlight: \(v)") }
+            // Asks the page, which can take seconds on a busy Mac: never on the main thread.
+            if let last = lastLocator { finder.async { Log.write("highlight: \(last.debugView)") } }
             Log.write("highlight: marker \(marker.debugState)")
             skipReasons = []
             stats = (0, 0, 0, 0, 0)

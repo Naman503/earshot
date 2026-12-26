@@ -31,6 +31,11 @@ import threading
 import traceback
 from collections import deque
 
+# Phonon's helper threads: its default is one per core, and on a loaded Mac each
+# sentence then waits for the slowest of them. Measured at load 85: 1.5 s for a
+# short phrase with 4 threads, 3 s with one per core.
+os.environ.setdefault("RAYON_NUM_THREADS", "4")
+
 PROTO = os.fdopen(os.dup(1), "wb", buffering=0)
 os.dup2(2, 1)
 sys.stdout = sys.stderr
@@ -181,6 +186,7 @@ class Phonon:
             import ptts
             self.tts = ptts.TTS(PHONON_MODEL, lang="en", quant="q8")
             self.tts.synth("Ready.", voice="Hadley")
+            raise_threads()  # they exist from the first sentence on
         return self.tts
 
     def synth(self, text, voice):
@@ -288,6 +294,111 @@ def top_priority():
         libc.pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
     except Exception:
         traceback.print_exc()
+
+
+def raise_threads():
+    """top_priority covers only the thread that calls it. Phonon does its work in
+    threads of its own, which ran as ordinary background work: put them level
+    with the apps you're using. (The most any app may ask for is higher still.)"""
+    if sys.platform != "darwin":
+        return
+    try:
+        import ctypes
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        task = ctypes.c_uint32.in_dll(libc, "mach_task_self_")
+        threads, n = ctypes.POINTER(ctypes.c_uint32)(), ctypes.c_uint32()
+        if libc.task_threads(task, ctypes.byref(threads), ctypes.byref(n)) != 0:
+            return
+        THREAD_PRECEDENCE_POLICY = 3
+        importance = ctypes.c_int(16)
+        for i in range(n.value):  # threads with a QoS class of their own refuse, which is fine
+            libc.thread_policy_set(threads[i], THREAD_PRECEDENCE_POLICY, ctypes.byref(importance), 1)
+            libc.mach_port_deallocate(task, threads[i])
+        libc.vm_deallocate(task, ctypes.cast(threads, ctypes.c_void_p), ctypes.c_size_t(4 * n.value))
+    except Exception:
+        traceback.print_exc()
+
+
+class Memory:
+    """Keeps the voice in RAM. When the Mac runs short of memory macOS moved all
+    of it to disk between readings (0.6 of 201 MB left), and the next reading
+    waited seconds, once half a minute, for it to come back."""
+
+    LIMIT = 320 * 1024 ** 2
+
+    def __init__(self):
+        self.held = 0
+
+    def hold(self):
+        """Pins what this process uses now. Pages already pinned cost nothing more."""
+        if sys.platform != "darwin":
+            return
+        try:
+            self._hold()
+        except Exception:
+            traceback.print_exc()
+
+    def _hold(self):
+        import ctypes
+
+        class Region(ctypes.Structure):  # vm_region_submap_info_64
+            _pack_ = 4
+            _fields_ = [("protection", ctypes.c_int), ("max_protection", ctypes.c_int), ("inheritance", ctypes.c_uint),
+                        ("offset", ctypes.c_uint64), ("user_tag", ctypes.c_uint), ("resident", ctypes.c_uint),
+                        ("shared_private", ctypes.c_uint), ("swapped", ctypes.c_uint), ("dirtied", ctypes.c_uint),
+                        ("refs", ctypes.c_uint), ("depth", ctypes.c_ushort), ("pager", ctypes.c_ubyte), ("share", ctypes.c_ubyte),
+                        ("is_submap", ctypes.c_int), ("behavior", ctypes.c_int), ("object_id", ctypes.c_uint32),
+                        ("wired", ctypes.c_ushort), ("pad", ctypes.c_ushort), ("reusable", ctypes.c_uint), ("full_id", ctypes.c_uint64)]
+
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        libc.mlock.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+        libc.mincore.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_char_p]
+        task = ctypes.c_uint32.in_dll(libc, "mach_task_self_")
+        page = os.sysconf("SC_PAGESIZE")
+        code = self._code(ctypes)
+        address, depth, total = ctypes.c_uint64(0), ctypes.c_uint32(0), 0
+        while total < self.LIMIT:
+            size, info = ctypes.c_uint64(0), Region()
+            count = ctypes.c_uint32(ctypes.sizeof(Region) // 4)
+            if libc.mach_vm_region_recurse(task, ctypes.byref(address), ctypes.byref(size), ctypes.byref(depth),
+                                           ctypes.byref(info), ctypes.byref(count)) != 0:
+                break
+            if info.is_submap:
+                depth.value += 1
+                continue
+            start, end = address.value, address.value + size.value
+            # The heap (the model, Python's objects), and the voice library's own code.
+            heap = info.protection == 3 and info.user_tag in (0, 1, 2, 3, 4, 6, 7, 8, 9, 11, 12)
+            if heap or any(start <= c < end for c in code):
+                seen = ctypes.create_string_buffer(size.value // page)
+                if libc.mincore(start, size.value, seen) == 0:
+                    # Only pages in use (in RAM or on disk): pinning the rest would fill them.
+                    used, i, n = seen.raw, 0, len(seen.raw)
+                    while i < n and total < self.LIMIT:
+                        if used[i] & 0x61 or not heap:  # in RAM, on disk, or written to
+                            j = i
+                            while j < n and (used[j] & 0x61 or not heap):
+                                j += 1
+                            if libc.mlock(start + i * page, (j - i) * page) == 0:
+                                total += (j - i) * page
+                            i = j
+                        else:
+                            i += 1
+            address.value = end
+        if abs(total - self.held) > 16 * 1024 ** 2:
+            print(f"voice kept in memory: {total // 1024 ** 2} MB", file=sys.stderr)
+        self.held = total
+
+    def _code(self, ctypes):
+        """An address in the code of the voice library."""
+        try:
+            import ptts._ptts as lib
+            return [ctypes.cast(ctypes.CDLL(lib.__file__).PyInit__ptts, ctypes.c_void_p).value]
+        except Exception:
+            return []
+
+
+MEMORY = Memory()
 
 
 class Kokoro:
@@ -403,10 +514,16 @@ def main():
     # Kokoro voice (Hindi) is asked for.
     start_voice = os.environ.get("EARSHOT_VOICE", "af_heart")
     if start_voice.startswith(PHONON_PREFIX) and PHONON.available():
-        PHONON.load()
+        tts = PHONON.load()
+        send({"type": "ready"})
+        try:
+            tts.synth("Ready to read.", voice=start_voice[len(PHONON_PREFIX):])  # the voice itself loads here
+        except Exception:  # not downloaded yet, no internet: each sentence falls back to Kokoro
+            traceback.print_exc()
+        MEMORY.hold()
     else:
         kokoro.synth("Ready.", "af_heart")
-    send({"type": "ready"})
+        send({"type": "ready"})
 
     queue = deque()
     last_voice = {"v": start_voice}
@@ -438,6 +555,7 @@ def main():
 
     threading.Thread(target=reader, daemon=True).start()
 
+    rounds = 0
     while True:
         with cond:
             idle = False
@@ -455,6 +573,8 @@ def main():
                     tts = PHONON.load()
                     if idle:  # keep it warm; a reading about to start needs no practice line
                         tts.synth("Ready.", voice=voice[len(PHONON_PREFIX):])
+                        if (rounds := rounds + 1) % 12 == 1:  # what readings added since (every 5 min)
+                            MEMORY.hold()
                     # Kokoro asleep again once nothing has used it for a while.
                     if idle and kokoro.loaded() and kokoro.idle_for() > KOKORO_IDLE:
                         kokoro.close()

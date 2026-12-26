@@ -162,7 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             default: nil
             }
             if let unit, AXIsProcessTrusted() {
-                let point = TextGrabber.pointer, grabber = self.grabber
+                let point = Trackpad.tapPoint ?? TextGrabber.pointer, grabber = self.grabber
                 let task = Task.detached { await grabber.grab(unit, at: point) }
                 self.earlyGrab = (unit, point, Date(), task)
                 // And have the voice start on its first sentence.
@@ -197,12 +197,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             // A tap on selected text reads exactly the selection.
             if self.settings.tapReadsSelection, [.paragraph, .sentence, .section, .fromHere, .smartRead].contains(action),
-               let sel = self.grabber.selection(near: TextGrabber.pointer) {
+               let sel = self.grabber.selection(near: Trackpad.tapPoint ?? TextGrabber.pointer) {
                 Log.write("gesture: reading the selection (\(sel.text.count) chars)")
                 self.start(sel)
                 return
             }
+            // Where the fingers tapped, even if the Mac was slow to say so and the
+            // pointer has moved on since.
+            self.tappedAt = Trackpad.tapPoint
             self.perform(action)
+            self.tappedAt = nil
         }
 
         if !Self.isSecondCopy {
@@ -236,7 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }.store(in: &bag)
         reader.objectWillChange.sink { [weak self] in DispatchQueue.main.async { self?.hud.update() } }.store(in: &bag)
-        reader.onWord = { [weak self] word, next, locator in self?.hud.showWord(word, next: next, locator: locator) }
+        reader.onWord = { [weak self] word, next, place, locator in self?.hud.showWord(word, next: next, at: place, locator: locator) }
         reader.onStateChange = { [weak self] state in
             guard let self else { return }
             self.hotKeys.setEscapeActive(state != .idle && self.settings.escapeStops)
@@ -329,6 +333,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         t.tolerance = 0.1
         RunLoop.main.add(t, forMode: .common)
+        // Once everything has started, and now and then for what was added since.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { KeepInMemory.hold() }
+        let keep = Timer(timeInterval: 300, repeats: true) { _ in KeepInMemory.hold() }
+        keep.tolerance = 30
+        RunLoop.main.add(keep, forMode: .common)
     }
 
     private var boostPressedAt = Date.distantPast
@@ -471,13 +480,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Text being found since the first tap of a possible single tap.
     private var earlyGrab: (unit: GrabUnit, point: CGPoint, at: Date, task: Task<Grab?, Never>)?
 
+    /// Set while a trackpad tap is acted on.
+    private var tappedAt: CGPoint?
+
     private func grabAndRead(_ unit: GrabUnit) {
         guard AXIsProcessTrusted() else {
             reader.flash("Earshot needs Accessibility permission")
             openSettings(tab: .general)
             return
         }
-        let point = TextGrabber.pointer
+        let point = tappedAt ?? TextGrabber.pointer
         let grabber = self.grabber
         var started = Date()
         // The first tap already started finding this text: use that.
@@ -1354,7 +1366,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 if value.hasPrefix("rebuild") { Self.rebuildPage(web, blank: value == "rebuild-blank" ? 1.5 : 0) }
                                 Log.write("follow-own: pointer over the page: \(NSMouseInRect(NSEvent.mouseLocation, w.frame, false))")
                                 self.reader.testMuted = true
+                                KeepInMemory.hold()
                                 self.reader.read(g.text + "\n" + (g.after ?? ""), source: "muted test", quiet: true, locator: gl)
+                                if value == "speed" {  // speed changes and a pause: the marker must stay with the voice
+                                    for (t, mode) in [(5.0, Reader.SpeedMode.boost), (8, .normal), (11, .slow), (15, .normal)] {
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + t) { self.reader.setSpeedMode(mode, quiet: true) }
+                                    }
+                                    for t in [18.0, 20] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { self.reader.togglePause() } }
+                                }
                                 for t in stride(from: 4.0, through: 24.0, by: 4.0) {
                                     DispatchQueue.main.asyncAfter(deadline: .now() + t) {
                                         web.evaluateJavaScript("Math.round(window.scrollY)") { y, _ in
@@ -1604,25 +1623,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     g.text = TextUnits.expand(current: g.text, before: g.before ?? "", after: g.after ?? "",
                                               paragraphsBefore: s.paragraphsBefore, paragraphsAfter: s.paragraphsAfter)
                     let text = TextPrep.apply(s.pronunciations, to: TextPrep.clean(g.text, options: s.textOptions))
-                    var found = 0, missed = 0, run = 0, longest = 0
+                    var found = 0, missed = 0, run = 0, longest = 0, back = 0, last = 0
                     let began = Date()
                     defer { Log.write("follow-test: \(Int(Date().timeIntervalSince(began) * 1000 / Double(max(1, found + missed)))) ms per word") }
-                    for piece in TextPrep.pieces(text, technical: s.technicalText) where !piece.technical {
+                    let pieces = TextPrep.pieces(text, technical: s.technicalText)
+                    loc.follow(pieces.map(\.text))
+                    // Counts only: this runs on other apps' windows, whose text stays out of the log.
+                    for (i, piece) in pieces.enumerated() where !piece.technical {
                         let ns = piece.text as NSString
-                        var line = ""
                         for w in SpokenWord.grouped(SpokenWord.estimated(for: piece.text, duration: 10)) {
-                            let phrase = ns.substring(with: w.range)
-                            let ok = loc.locate(phrase, next: String(ns.substring(from: NSMaxRange(w.range)).prefix(60))) != nil
-                            if ok { found += 1; run = 0 } else {
-                                run += 1
-                                longest = max(longest, run)
-                                if missed == 0, let r = loc as? TextRunLocator { Log.write("follow-test: first miss \(Log.quote(phrase)) near: \(Log.quote(r.debugContext))") }
-                                missed += 1
-                            }
-                            line += ok ? phrase + " " : "[\(phrase)] "
+                            let next = String(ns.substring(from: NSMaxRange(w.range)).prefix(60))
+                            if loc.locate(at: SpokenPlace(sentence: i, range: w.range), ns.substring(with: w.range), next: next) != nil {
+                                found += 1; run = 0
+                                if let at = (loc as? TextRunLocator)?.lastRange?.location {
+                                    if at < last { back += 1 }
+                                    last = at
+                                }
+                            } else { missed += 1; run += 1; longest = max(longest, run) }
                         }
-                        Log.write("follow-test: \(Log.quote(line))")
                     }
+                    Log.write("follow-test: \(back) times back up the page")
                     Log.write("follow-test: visible \(loc.visibleArea().map { "\($0)" } ?? "unknown"), text below ends at \(loc.visibleArea().flatMap { loc.pageBottom(below: $0) }.map { "\(Int($0))" } ?? "none"); \(loc.debugView)")
                     Log.write("follow-test: \(found) found, \(missed) missed, at most \(longest) in a row")
                 }

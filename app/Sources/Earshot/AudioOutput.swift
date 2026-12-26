@@ -95,7 +95,7 @@ final class AudioOutput: ObservableObject {
     var onEngineReset: (() -> Void)?
 
     let engine = AVAudioEngine()
-    let player = AVAudioPlayerNode()
+    let player: VoicePlayer
     let stretch = AVAudioUnitTimePitch()
     private let gain = AVAudioUnitEQ(numberOfBands: 0)
     private let limiter = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
@@ -111,14 +111,16 @@ final class AudioOutput: ObservableObject {
     private(set) var openedAt = Date.distantPast
 
     init() {
-        engine.attach(player)
+        player = VoicePlayer(format: format)
+        engine.attach(player.node)
         engine.attach(stretch)
         engine.attach(gain)
         engine.attach(limiter)
-        engine.connect(player, to: stretch, format: format)
+        engine.connect(player.node, to: stretch, format: format)
         engine.connect(stretch, to: gain, format: format)
         engine.connect(gain, to: limiter, format: format)
         engine.connect(limiter, to: engine.mainMixerNode, format: format)
+        player.latency = { [weak self] in self?.outputLatency ?? 0 }
         refreshDevices()
         listen(kAudioHardwarePropertyDevices)
         listen(kAudioHardwarePropertyDefaultOutputDevice)
@@ -293,23 +295,18 @@ final class AudioOutput: ObservableObject {
         gain.globalGain = volume > 1 ? Float((volume - 1) * 12) : 0
     }
 
-    /// `leadIn` seconds of silence first, so Bluetooth earbuds are awake before the first word.
     /// The playable buffer, and how far the speech moved in it (seconds) from
-    /// trimming silence and adding the lead-in, so word timings can follow.
+    /// trimming silence, so word timings can follow.
     /// `tail`: silence kept after the last word (less where the sentence
     /// carries on in the next piece, so the join doesn't sound like a stop).
-    func buffer(for audio: SpeechAudio, leadIn: Double = 0, tail: Double = 0.14) -> (buffer: AVAudioPCMBuffer, shift: Double)? {
+    func buffer(for audio: SpeechAudio, tail: Double = 0.14) -> (buffer: AVAudioPCMBuffer, shift: Double)? {
         var samples = audio.samples
         if audio.sampleRate != format.sampleRate {
             samples = Self.resample(samples, from: audio.sampleRate, to: format.sampleRate)
         }
         guard let kept = Self.speechBounds(samples, rate: format.sampleRate, tail: tail) else { return nil }
         samples = Array(samples[kept])
-        var shift = -Double(kept.lowerBound) / format.sampleRate
-        if leadIn > 0 {
-            samples = [Float](repeating: 0, count: Int(format.sampleRate * leadIn)) + samples
-            shift += leadIn
-        }
+        let shift = -Double(kept.lowerBound) / format.sampleRate
         guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return nil }
         buf.frameLength = AVAudioFrameCount(samples.count)
         samples.withUnsafeBufferPointer { buf.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
@@ -400,9 +397,8 @@ final class AudioOutput: ObservableObject {
         return Array(UnsafeBufferPointer(start: outBuf.floatChannelData![0], count: Int(outBuf.frameLength)))
     }
 
-    /// Starts the player, but never on a stopped engine: AVAudioPlayerNode
-    /// throws an Objective-C exception there (Swift can't catch it), which
-    /// quit the whole app when earbuds dropped or the output changed mid-way.
+    /// Starts the player, and the engine first if the system stopped it
+    /// (earbuds dropped, the output changed mid-way).
     @discardableResult
     func playSafely() -> Bool {
         if !engine.isRunning {
@@ -413,7 +409,7 @@ final class AudioOutput: ObservableObject {
             }
             Log.write("audio: engine had stopped; started it again before playing")
         }
-        guard engine.isRunning, engine.attachedNodes.contains(player), player.engine != nil else { return false }
+        guard engine.isRunning else { return false }
         player.play()
         return true
     }

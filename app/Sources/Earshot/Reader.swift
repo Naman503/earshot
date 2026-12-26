@@ -34,7 +34,7 @@ final class Reader: ObservableObject {
     /// The word being spoken now, as a range in `currentText` (nil between words).
     @Published private(set) var spokenRange: NSRange?
     /// Called when the spoken word changes: its text and where to look for it.
-    var onWord: ((String?, String, WordLocator?) -> Void)?
+    var onWord: ((String?, String, SpokenPlace?, WordLocator?) -> Void)?
 
     private let settings: Settings
     private let audio: AudioOutput
@@ -136,8 +136,18 @@ final class Reader: ObservableObject {
     /// Word timings per chunk, in seconds from the start of its buffer.
     private var timings: [Int: [SpokenWord]] = [:]
     /// Where each scheduled chunk starts in the player's timeline (frames since play).
-    private var chunkFrames: [Int: (start: AVAudioFramePosition, length: AVAudioFramePosition)] = [:]
-    private var scheduledFrames: AVAudioFramePosition = 0
+    private var chunkFrames: [Int: (start: Int, length: Int)] = [:]
+    private var scheduledFrames = 0
+    /// What a speed change cut off the front of a chunk's text (UTF-16), so a
+    /// word's place in the reading as it began is still known.
+    private var cutOff: [Int: Int] = [:]
+    /// How fast the voice is being made, to not start before it can keep going.
+    private var voicePace = VoicePace()
+    /// When the engine last delivered, and when each chunk was asked for.
+    private var lastMade = Date.distantPast
+    private var askedAt: [Int: Date] = [:]
+    /// Since when the first piece (or the next, after running dry) is held back.
+    private var heldSince: Date?
     private var wordTimer: Timer?
     private var spoken: (chunk: Int, word: Int)?
     /// Finds spoken words on the page this reading came from.
@@ -391,6 +401,7 @@ final class Reader: ObservableObject {
             if fromTop { resumePlaces.forget(key) }
             if startAt > 0, !quiet { flash("Carrying on where you stopped — ask again to start over") }
             self.locator = locator
+            locator?.follow(parts)
             startWordTracking()
             self.onInterrupt = onInterrupt
             paragraphOf = mapped.map(\.paragraph)
@@ -437,6 +448,7 @@ final class Reader: ObservableObject {
         if !testMuted { insights?.begin(source: "resumed", parts: s.chunks, startAt: s.index) }
         // Back to the page: the word highlight picks up where it left off.
         locator = s.locator
+        locator?.follow(s.chunks)
         paragraphOf = s.paragraphOf
         resumeKey = s.resumeKey
         startWordTracking()
@@ -455,11 +467,11 @@ final class Reader: ObservableObject {
             return false
         }
 
-        // Earbuds only need a moment of silence to wake when their stream was
-        // closed; with the output already open the first word can start at once.
-        freshOutput = device.id != audio.currentDevice || !audio.engine.isRunning || Date().timeIntervalSince(audio.openedAt) < 1
         readID += 1
         chunks = parts
+        cutOff = [:]
+        askedAt = [:]
+        heldSince = nil
         total = parts.count
         index = min(startIndex, parts.count - 1)
         paceStart = index
@@ -519,8 +531,9 @@ final class Reader: ObservableObject {
     /// Test only (see `AudioOutput.debugOpenDelay`).
     var debugOpenDelay: Double { get { audio.debugOpenDelay } set { audio.debugOpenDelay = newValue } }
 
-    /// The output was closed when this reading started (see `start`).
-    private var freshOutput = true
+    /// Earbuds swallow what comes right after their stream opens. The first
+    /// word waits until they've had this long.
+    private static let earbudsWake: TimeInterval = 0.7
 
     /// A reading is probably about to start (a tap or shortcut): open the
     /// output now, while the text is still being found. Let go again soon if
@@ -582,7 +595,8 @@ final class Reader: ObservableObject {
                 flash("Connect headphones to keep listening")
                 return
             }
-            if device.id != deviceID || !audio.engine.isRunning { restartAt(index, on: device) }
+            // (Or the output was closed meanwhile, which also emptied the queue.)
+            if device.id != deviceID || !audio.engine.isRunning || (!scheduled.isEmpty && audio.player.isEmpty) { restartAt(index, on: device) }
             audio.playSafely()
             quietOthers()
             pausedByRoute = false
@@ -657,21 +671,19 @@ final class Reader: ObservableObject {
         guard isActive, !chunks.isEmpty else { return false }
         let want = Self.normalizedWords(snippet)
         guard want.count >= 2 else { return false }
-        // The sentence that contains the first clicked words, nearest first.
-        let order = chunks.indices.sorted { abs($0 - index) < abs($1 - index) }
-        for i in order {
-            let have = Self.normalizedWords(chunks[i])
-            guard !have.isEmpty else { continue }
-            for start in have.indices.dropLast(min(1, have.count - 1)) where have[start] == want[0] {
-                let n = min(want.count, have.count - start, 3)
-                if n >= 2, Array(have[start..<start + n]) == Array(want[0..<n]) {
-                    Log.write("read: jumped to sentence \(i + 1) (clicked \(Log.quote(snippet, 30)))")
-                    restartAt(i, on: nil)
-                    return true
-                }
+        // The sentence where most of the clicked words stand; the nearest of equals.
+        var best: (sentence: Int, words: Int)?
+        for i in chunks.indices.sorted(by: { abs($0 - index) < abs($1 - index) }) {
+            let have = Self.normalizedWords(chunks[i] + " " + (i + 1 < chunks.count ? chunks[i + 1] : ""))
+            for start in 0..<Self.normalizedWords(chunks[i]).count where have[start] == want[0] {
+                let same = zip(have[start...], want).prefix { $0 == $1 }.count
+                if same >= 2, same > best?.words ?? 0 { best = (i, same) }
             }
         }
-        return false
+        guard let best else { return false }
+        Log.write("read: jumped to sentence \(best.sentence + 1) (clicked \(Log.quote(snippet, 30)))")
+        restartAt(best.sentence, on: nil)
+        return true
     }
 
     private static func normalizedWords(_ s: String) -> [String] {
@@ -741,8 +753,7 @@ final class Reader: ObservableObject {
             if isActive { Log.write("speed switch: nothing queued (sentence \(index + 1), state \(state), cached \(cache.keys.sorted()), requested \(requested.sorted()))") }
             return false
         }
-        guard let old = cache[playing], let new = versions[playing]?[speedMode], let frames = chunkFrames[playing],
-              let node = audio.player.lastRenderTime, let t = audio.player.playerTime(forNodeTime: node) else {
+        guard let old = cache[playing], let new = versions[playing]?[speedMode], let frames = chunkFrames[playing] else {
             Log.write("speed switch: no ready version for sentence \(playing + 1) (versions: \(versions[playing].map { "\($0.keys.count)" } ?? "none"))")
             return false
         }
@@ -752,8 +763,10 @@ final class Reader: ObservableObject {
             return false
         }
         let rate = old.format.sampleRate
-        let at = max(0, min(t.sampleTime - frames.start, AVAudioFramePosition(old.frameLength)))
+        let at = max(0, min(audio.player.position - frames.start, Int(old.frameLength)))
         let now = Double(at) / rate
+        // Still in the silence that lets the earbuds wake: keep what's left of it.
+        let quiet = max(0, frames.start - audio.player.position)
         // A word far enough ahead to schedule the cut cleanly.
         let k = oldWords.firstIndex { $0.start >= now + 0.08 }
         func gapMiddle(_ w: [SpokenWord], _ k: Int) -> Double {
@@ -762,13 +775,13 @@ final class Reader: ObservableObject {
         // Cut in the pause before word k — or right here if we're already past
         // the middle of that pause (it's silence either way) — and start the new
         // version the same distance before the same word.
-        var cutOld = AVAudioFramePosition(old.frameLength), cutNew: AVAudioFramePosition = 0
+        var cutOld = Int(old.frameLength), cutNew: Int = 0
         if let k {
             let oldTime = max(gapMiddle(oldWords, k), now + 0.02)
             let lead = max(0, oldWords[k].start - oldTime)
             let newFloor = k > 0 ? new.words[k - 1].end : 0
-            cutOld = AVAudioFramePosition(oldTime * rate)
-            cutNew = AVAudioFramePosition(max(newFloor, new.words[k].start - lead) * rate)
+            cutOld = Int(oldTime * rate)
+            cutNew = Int(max(newFloor, new.words[k].start - lead) * rate)
         }
         // Nothing left of this sentence (only its "done" signal is pending):
         // carry on from the next one at the new speed.
@@ -785,31 +798,28 @@ final class Reader: ObservableObject {
         scheduled = []
         // 1. The rest of what you're hearing, to the gap, fading out at the very end.
         let head = slice(old, from: at, to: cutOld, fadeIn: false, fadeOut: k != nil)
-        var cursor: AVAudioFramePosition = 0
+        audio.player.scheduleSilence(frames: quiet)
+        var cursor = quiet
         if let head {
             if k == nil {
                 // No word left: this sentence plays out at its speed; switch from the next.
-                audio.player.scheduleBuffer(head, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                    DispatchQueue.main.async { MainActor.assumeIsolated { self?.finished(playing, token: token) } }
-                }
+                audio.player.schedule(head) { [weak self] in self?.finished(playing, token: token) }
                 scheduled = [playing]
-                chunkFrames[playing] = (-at, AVAudioFramePosition(old.frameLength))
+                chunkFrames[playing] = (quiet - at, Int(old.frameLength))
             } else {
-                audio.player.scheduleBuffer(head)
+                audio.player.schedule(head)
             }
-            cursor = AVAudioFramePosition(head.frameLength)
+            cursor += Int(head.frameLength)
         }
         // 2. The new speed from that same word.
-        if k != nil, let tail = slice(new.buffer, from: cutNew, to: AVAudioFramePosition(new.buffer.frameLength), fadeIn: true, fadeOut: false) {
-            audio.player.scheduleBuffer(tail, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.finished(playing, token: token) } }
-            }
+        if k != nil, let tail = slice(new.buffer, from: cutNew, to: Int(new.buffer.frameLength), fadeIn: true, fadeOut: false) {
+            audio.player.schedule(tail) { [weak self] in self?.finished(playing, token: token) }
             scheduled = [playing]
             // Positions in the new version line up with what's heard, for the highlight.
-            chunkFrames[playing] = (cursor - cutNew, AVAudioFramePosition(new.buffer.frameLength))
+            chunkFrames[playing] = (cursor - cutNew, Int(new.buffer.frameLength))
             cache[playing] = new.buffer
             timings[playing] = new.timings
-            cursor += AVAudioFramePosition(tail.frameLength)
+            cursor += Int(tail.frameLength)
         }
         scheduledFrames = cursor
         // 3. Everything after: the ready-made versions, or made again.
@@ -835,7 +845,7 @@ final class Reader: ObservableObject {
     }
 
     /// A copy of `buffer` from `from` to `to`, with 6 ms fades where asked.
-    private func slice(_ buffer: AVAudioPCMBuffer, from: AVAudioFramePosition, to: AVAudioFramePosition,
+    private func slice(_ buffer: AVAudioPCMBuffer, from: Int, to: Int,
                        fadeIn: Bool, fadeOut: Bool) -> AVAudioPCMBuffer? {
         let n = Int(to - from)
         guard n > 0, let out = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: AVAudioFrameCount(n)),
@@ -878,8 +888,7 @@ final class Reader: ObservableObject {
         kokoro.cancelPending()
         failed = []
         leadInIndex = nil
-        guard let playing = scheduled.first, let buffer = cache[playing], let frames = chunkFrames[playing],
-              let node = audio.player.lastRenderTime, let t = audio.player.playerTime(forNodeTime: node) else {
+        guard let playing = scheduled.first, let buffer = cache[playing], let frames = chunkFrames[playing] else {
             // Nothing playing yet: make what's next at the new speed.
             cache = [:]
             requested = []
@@ -888,27 +897,28 @@ final class Reader: ObservableObject {
             return
         }
         let rate = buffer.format.sampleRate
-        let at = max(0, min(t.sampleTime - frames.start, AVAudioFramePosition(buffer.frameLength)))
+        let at = max(0, min(audio.player.position - frames.start, Int(buffer.frameLength)))
         let now = Double(at) / rate
+        let quiet = max(0, frames.start - audio.player.position)  // the earbuds still waking
         let margin = 0.6  // time to make the new audio before it's needed
         // The switch point: the first word starting at least `margin` from now —
         // in this sentence, or else in the next one (already made), so there's
         // always untouched audio playing while the new speed is prepared.
         var switchChunk = playing
         var switchWord = (timings[playing] ?? []).first { $0.start >= now + margin }
-        let leftHere = Double(AVAudioFramePosition(buffer.frameLength) - at) / rate
+        let leftHere = Double(Int(buffer.frameLength) - at) / rate
         if switchWord == nil, playing + 1 < chunks.count, cache[playing + 1] != nil, scheduled.contains(playing + 1) {
             switchChunk = playing + 1
             switchWord = (timings[playing + 1] ?? []).first { $0.start >= margin - leftHere }
         }
         // Untouched pieces: the rest of this sentence, plus the next one up to
         // the switch word when the switch is there.
-        var pieces: [(AVAudioPCMBuffer, AVAudioFramePosition, AVAudioFramePosition)] = []
-        let cutHere = switchChunk == playing ? switchWord.map { AVAudioFramePosition($0.start * rate) } : nil
-        pieces.append((buffer, at, min(cutHere ?? AVAudioFramePosition(buffer.frameLength), AVAudioFramePosition(buffer.frameLength))))
+        var pieces: [(AVAudioPCMBuffer, Int, Int)] = []
+        let cutHere = switchChunk == playing ? switchWord.map { Int($0.start * rate) } : nil
+        pieces.append((buffer, at, min(cutHere ?? Int(buffer.frameLength), Int(buffer.frameLength))))
         if switchChunk == playing + 1, let nextBuffer = cache[playing + 1] {
-            let end = switchWord.map { AVAudioFramePosition($0.start * nextBuffer.format.sampleRate) } ?? AVAudioFramePosition(nextBuffer.frameLength)
-            pieces.append((nextBuffer, 0, min(end, AVAudioFramePosition(nextBuffer.frameLength))))
+            let end = switchWord.map { Int($0.start * nextBuffer.format.sampleRate) } ?? Int(nextBuffer.frameLength)
+            pieces.append((nextBuffer, 0, min(end, Int(nextBuffer.frameLength))))
         }
 
         playToken += 1
@@ -921,7 +931,8 @@ final class Reader: ObservableObject {
         let token = playToken
         let resumeAt = switchWord == nil ? switchChunk + 1 : switchChunk
         let last = resumeAt >= chunks.count
-        var keep: AVAudioFramePosition = 0
+        audio.player.scheduleSilence(frames: quiet)
+        var keep = quiet
         for (n, (src, from, to)) in pieces.enumerated() where to > from {
             let count = to - from
             guard let piece = AVAudioPCMBuffer(pcmFormat: src.format, frameCapacity: AVAudioFrameCount(count)),
@@ -929,17 +940,22 @@ final class Reader: ObservableObject {
             piece.frameLength = AVAudioFrameCount(count)
             d[0].update(from: s[0] + Int(from), count: Int(count))
             let isLast = last && n == pieces.count - 1
-            audio.player.scheduleBuffer(piece, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            audio.player.schedule(piece) { [weak self] in
                 // The last sentence played out: that's the end of the reading.
-                guard isLast else { return }
-                DispatchQueue.main.async { MainActor.assumeIsolated { if self?.playToken == token { self?.finishNaturally() } } }
+                if isLast, self?.playToken == token { self?.finishNaturally() }
             }
             keep += count
+        }
+        if last, keep == quiet {  // the last word is already on its way: just end once it's heard
+            audio.player.scheduleSilence(frames: 1) { [weak self] in
+                if self?.playToken == token { self?.finishNaturally() }
+            }
         }
         scheduledFrames = keep
         switchAt = Date().addingTimeInterval(Double(keep) / rate)
         if let switchWord, switchChunk < chunks.count {
             // Re-voice that sentence from the switch word.
+            cutOff[switchChunk, default: 0] += switchWord.range.location
             chunks[switchChunk] = (chunks[switchChunk] as NSString).substring(from: switchWord.range.location)
             timings[switchChunk] = nil
         }
@@ -995,8 +1011,8 @@ final class Reader: ObservableObject {
         // starts as fast as possible; every later one comes at all speeds.
         let also = i == leadInIndex ? [] : Array(Set(modeSpeeds.values.filter { !$0.isClose(to: primary) }))
         let kokoroSession = usesKokoro
-        let leadIn = i == leadInIndex ? (freshOutput ? 0.3 : 0.05) : 0
         let asked = Date()
+        askedAt[i] = asked
         Task {
             let result: SpeechAudio?
             if kokoroSession {
@@ -1019,13 +1035,18 @@ final class Reader: ObservableObject {
             @MainActor func version(_ a: SpeechAudio) -> Version? {
                 // The short first piece stops mid-sentence: keep only a breath after it.
                 let midSentence = i == leadInIndex && !(text.last.map { ".!?:;…".contains($0) } ?? true)
-                guard let (buffer, shift) = audio.buffer(for: a, leadIn: leadIn, tail: midSentence ? 0.02 : 0.14) else { return nil }
+                guard let (buffer, shift) = audio.buffer(for: a, tail: midSentence ? 0.02 : 0.14) else { return nil }
                 let duration = Double(buffer.frameLength) / buffer.format.sampleRate
                 let raw = a.words.isEmpty ? SpokenWord.estimated(for: text, duration: duration - shift) : a.words
                 let words = raw.map { SpokenWord(range: $0.range, start: $0.start + shift, end: $0.end + shift) }
                 return Version(buffer: buffer, words: words, timings: SpokenWord.grouped(words))
             }
             if let result, let main = version(result) {
+                // The engine makes one piece at a time: this one's turn began
+                // when it was asked for, or when the one before was done.
+                voicePace.made(chars: text.count, took: Date().timeIntervalSince(max(asked, lastMade)),
+                               seconds: Double(main.buffer.frameLength) / main.buffer.format.sampleRate, short: i == leadInIndex)
+                lastMade = Date()
                 if kokoroSession, also.isEmpty, modeSpeeds.values.contains(where: { !$0.isClose(to: primary) }) {
                     // First sentence: made at one speed to start fast; its other
                     // speeds follow in the background for instant switches.
@@ -1099,42 +1120,14 @@ final class Reader: ObservableObject {
                 Log.write("speed switch: new audio ready \(Int(due.timeIntervalSinceNow * 1000)) ms before the switch")
                 switchAt = nil
             }
-            if let t0 = readStartedAt {
-                Log.write("read: first audio after \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
-                readStartedAt = nil
-            }
-            // With nothing queued (the start, or the voice fell behind and the
-            // sound ran dry), the player's clock has moved on past what was
-            // scheduled: this audio starts now, not where the last one ended.
-            // Without this the word highlight lost its place for good after
-            // the first gap.
-            // (A quick start has always left the highlight a touch ahead of
-            // the voice, by the third of a second the first sentence takes to
-            // make; that lead is kept, so only real gaps are corrected.)
-            if scheduled.isEmpty, let node = audio.player.lastRenderTime, node.isSampleTimeValid,
-               let now = audio.player.playerTime(forNodeTime: node), now.sampleTime > scheduledFrames {
-                let gap = now.sampleTime - scheduledFrames
-                let lead = min(gap, AVAudioFramePosition(0.35 * now.sampleRate))
-                if gap > lead {
-                    Log.write("highlight: the voice was \(Int(Double(gap) / now.sampleRate * 1000)) ms late; word timing moved along with it")
-                    scheduledFrames = now.sampleTime - lead
-                    // Mid-reading: the Mac is busy. Make more ahead for the next half hour.
-                    if i > firstChunk {
-                        deepAheadUntil = Date().addingTimeInterval(30 * 60)
-                        if lookahead < 8 {
-                            lookahead = 8
-                            Log.write("read: the Mac is busy; making 8 sentences ahead for the next 30 minutes")
-                            fill()
-                        }
-                    }
-                }
+            if scheduled.isEmpty {
+                if holdsBack(from: i) { return }
+                startSound(at: i)
             }
             scheduled.append(i)
-            chunkFrames[i] = (scheduledFrames, AVAudioFramePosition(buffer.frameLength))
-            scheduledFrames += AVAudioFramePosition(buffer.frameLength)
-            audio.player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.finished(i, token: token) } }
-            }
+            chunkFrames[i] = (scheduledFrames, Int(buffer.frameLength))
+            scheduledFrames += Int(buffer.frameLength)
+            audio.player.schedule(buffer) { [weak self] in self?.finished(i, token: token) }
             next += 1
         }
         if index >= chunks.count, scheduled.isEmpty, !chunks.isEmpty {
@@ -1144,6 +1137,62 @@ final class Reader: ObservableObject {
         if state == .preparing, !scheduled.isEmpty { setState(.speaking) }
         if let first = scheduled.first { show(first) }
     }
+
+    /// Chunk `i` is ready and nothing is playing: true to wait a little longer,
+    /// because the voice is being made so slowly that it would fall silent again
+    /// after this. (Each new piece asks again; so does a timer at the end.)
+    private func holdsBack(from i: Int) -> Bool {
+        // The quiet while the earbuds wake counts too, and nobody minds a short breath.
+        var ready = (readStartedAt == nil ? 0 : quietFirst) + 0.15, next = i
+        // After a speed change the piece before is still playing.
+        ready += Double(max(0, scheduledFrames - audio.player.position)) / audio.format.sampleRate
+        while next < chunks.count, let b = cache[next] {
+            ready += Double(b.frameLength) / b.format.sampleRate
+            next += 1
+        }
+        let elapsed = askedAt[next].map { Date().timeIntervalSince(max($0, lastMade)) } ?? 0
+        let since = heldSince ?? Date()
+        let left = VoicePace.longestHold - Date().timeIntervalSince(since)
+        guard left > 0, next < chunks.count, requested.contains(next), voicePace.runsDry(ready: ready, coming: chunks[next...].prefix(3).map(\.count), elapsed: elapsed) else {
+            if let heldSince { Log.write("read: held back \(Int(Date().timeIntervalSince(heldSince) * 1000)) ms to make more first (the Mac is busy); \(next - i) sentences ready") }
+            heldSince = nil
+            return false
+        }
+        if heldSince == nil {
+            heldSince = since
+            let token = playToken
+            DispatchQueue.main.asyncAfter(deadline: .now() + left + 0.01) { [weak self] in
+                guard let self, token == self.playToken, self.heldSince != nil else { return }
+                self.scheduleReady()
+            }
+        }
+        return true
+    }
+
+    /// The first sound of a reading, or the first after the voice ran dry.
+    private func startSound(at i: Int) {
+        if let t0 = readStartedAt {
+            Log.write("read: first audio after \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+            readStartedAt = nil
+            let quiet = Int(audio.format.sampleRate * quietFirst)
+            audio.player.scheduleSilence(frames: quiet)
+            scheduledFrames += quiet
+        }
+        guard let since = drySince else { return }
+        drySince = nil
+        Log.write("read: the voice was \(Int(Date().timeIntervalSince(since) * 1000)) ms late for sentence \(i + 1)")
+        // The Mac is busy. Make more ahead for the next half hour.
+        deepAheadUntil = Date().addingTimeInterval(30 * 60)
+        if lookahead < 8 {
+            lookahead = 8
+            Log.write("read: the Mac is busy; making 8 sentences ahead for the next 30 minutes")
+            fill()
+        }
+    }
+    /// Silence before the first word: what's left of the earbuds' waking time.
+    private var quietFirst: TimeInterval { max(0.05, Self.earbudsWake - Date().timeIntervalSince(audio.openedAt)) }
+    /// When the sound ran out mid-reading.
+    private var drySince: Date?
 
     private func finished(_ i: Int, token: Int) {
         guard token == playToken, scheduled.first == i else { return }
@@ -1158,6 +1207,7 @@ final class Reader: ObservableObject {
         if let next = scheduled.first { show(next) } else if state == .speaking {
             // Ran out of audio mid-reading: the next sentence isn't ready yet.
             Log.write("read: waiting for sentence \(index + 1) (requested: \(requested.contains(index)), failed: \(failed.contains(index)))")
+            drySince = Date()
             setState(.preparing)
         }
         fill()
@@ -1208,6 +1258,8 @@ final class Reader: ObservableObject {
     }
 
     private func resetTimeline() {
+        drySince = nil
+        heldSince = nil
         chunkFrames = [:]
         scheduledFrames = 0
         setSpoken(nil)
@@ -1216,17 +1268,15 @@ final class Reader: ObservableObject {
     /// Finds the word being heard right now from the player's position, minus
     /// the output delay (large on Bluetooth), and reports it when it changes.
     private func trackWord() {
-        guard state == .speaking, let nodeTime = audio.player.lastRenderTime,
-              let t = audio.player.playerTime(forNodeTime: nodeTime) else { return }
-        let rate = t.sampleRate
+        guard state == .speaking else { return }
         // What you hear now left the player this long ago: the earbuds' delay plus
         // the time-stretch and limiter look-ahead, and your own timing nudge.
-        let delay = audio.outputLatency * Double(audio.stretch.rate) + settings.highlightOffset
-        let heard = t.sampleTime - AVAudioFramePosition(delay * rate)
+        // Finding the word and drawing the marker takes a moment too: ask that much ahead.
+        guard let heard = audio.player.heard(delay: audio.outputLatency + settings.highlightOffset - Self.markerTime) else { return }
         guard let chunk = scheduled.first(where: { i in
             chunkFrames[i].map { heard >= $0.start && heard < $0.start + $0.length } ?? false
         }), let frames = chunkFrames[chunk], let words = timings[chunk] else { return }
-        let secs = Double(heard - frames.start) / rate
+        let secs = Double(heard - frames.start) / audio.format.sampleRate
         // Before a sentence's first word (the pause between sentences) there's
         // no new word yet: keep the last one lit rather than clearing the marker,
         // which used to make it blink off — and often vanish — every sentence.
@@ -1234,12 +1284,14 @@ final class Reader: ObservableObject {
         setSpoken((chunk, w))
     }
 
+    private static let markerTime = 0.08
+
     private func setSpoken(_ s: (chunk: Int, word: Int)?) {
         guard s?.chunk != spoken?.chunk || s?.word != spoken?.word else { return }
         spoken = s
         guard let s, let w = timings[s.chunk]?[s.word], s.chunk < chunks.count else {
             if spokenRange != nil { spokenRange = nil }
-            onWord?(nil, "", locator)
+            onWord?(nil, "", nil, locator)
             return
         }
         let text = chunks[s.chunk] as NSString
@@ -1256,7 +1308,8 @@ final class Reader: ObservableObject {
                 // word lit (clearing it also threw away the finder's place).
             } else {
                 let rest = text.substring(from: NSMaxRange(w.range))
-                onWord?(text.substring(with: w.range), String(rest.prefix(60)), locator)
+                onWord?(text.substring(with: w.range), String(rest.prefix(60)),
+                        SpokenPlace(sentence: s.chunk, range: NSRange(location: w.range.location + cutOff[s.chunk, default: 0], length: w.range.length)), locator)
             }
         }
     }
@@ -1264,14 +1317,25 @@ final class Reader: ObservableObject {
     // MARK: Headphones
 
     /// The system stopped the audio engine mid-reading: restart it and carry
-    /// on from the sentence that was playing, instead of going silent.
+    /// on, instead of going silent.
     private func engineReset() {
         guard isActive, let device = audio.target(settings: settings) else { return }
         let at = scheduled.first ?? index
-        Log.write("read: audio was reset by the system — resuming at sentence \(at + 1)")
         let wasPaused = state == .paused
-        restartAt(at, on: device)
-        if wasPaused { audio.player.pause() }
+        // The voice waits in its queue: go on from the very word it stopped at.
+        // (Still opening: the reading starts by itself once it's done.)
+        guard outputReady else { return }
+        // Paused for long, the output closed: resuming opens it again.
+        if wasPaused, audio.player.isEmpty { return }
+        do { try audio.prepare(device: device) } catch {
+            Log.write("read: audio was reset and didn't come back (\(error.localizedDescription)) — sentence \(at + 1) again")
+            restartAt(at, on: device)
+            if wasPaused { audio.player.pause() }
+            return
+        }
+        deviceID = device.id
+        Log.write("read: audio was reset by the system — carrying on in sentence \(at + 1)")
+        if !wasPaused { audio.playSafely() }
     }
 
     private func routeChanged() {

@@ -30,6 +30,15 @@ final class Trackpad {
     nonisolated private static let lock = NSLock()
     nonisolated(unsafe) private static var recognizer = TapRecognizer()
     private var ticker: Timer?
+    /// Where the pointer was when the last tap landed.
+    nonisolated(unsafe) private static var tapped: CGPoint?
+    nonisolated static var tapPoint: CGPoint? { lock.withLock { tapped } }
+    /// When three or more fingers were last on the trackpad (system uptime).
+    nonisolated(unsafe) private static var manyFingersAt: TimeInterval = -1
+    /// Three or more fingers were down around `time`: a click then is part of a gesture.
+    nonisolated static func severalFingers(at time: TimeInterval) -> Bool {
+        lock.withLock { abs(time - manyFingersAt) < 0.6 }
+    }
 
     func start(maxTaps: [Int: Int]) {
         Self.lock.withLock { Self.recognizer.maxTaps = maxTaps }
@@ -115,10 +124,14 @@ final class Trackpad {
             }
         }
         let frame = TapRecognizer.Frame(time: ProcessInfo.processInfo.systemUptime, points: points)
+        // Asked before taking the lock: it can take a moment.
+        let pointer = CGEvent(source: nil)?.location
         let (out, waiting) = lock.withLock { () -> ([TrackpadTap], Int?) in
             let before = recognizer.waitingFirstTap
             let out = recognizer.feed(frame)
             let now = recognizer.waitingFirstTap
+            if points.count >= 3 { manyFingersAt = frame.time }
+            if !out.isEmpty || (now != nil && before == nil) { tapped = pointer }
             return (out, now != nil && before == nil ? now : nil)
         }
         if let waiting {
