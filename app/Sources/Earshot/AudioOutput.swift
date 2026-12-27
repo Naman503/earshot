@@ -385,6 +385,13 @@ final class AudioOutput: ObservableObject {
         return max(0, first - Int(rate * 0.10))..<min(s.count, last + Int(rate * tail))
     }
 
+    /// The quiet a piece begins with, before its first word (seconds).
+    static func leadIn(_ buffer: AVAudioPCMBuffer, threshold: Float = 0.003) -> Double {
+        guard let data = buffer.floatChannelData else { return 0 }
+        let samples = UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength))
+        return samples.firstIndex { abs($0) > threshold }.map { Double($0) / buffer.format.sampleRate } ?? 0
+    }
+
     nonisolated static func resample(_ s: [Float], from: Double, to: Double) -> [Float] {
         guard let inF = AVAudioFormat(standardFormatWithSampleRate: from, channels: 1),
               let outF = AVAudioFormat(standardFormatWithSampleRate: to, channels: 1),

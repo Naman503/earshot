@@ -35,6 +35,8 @@ final class Reader: ObservableObject {
     @Published private(set) var spokenRange: NSRange?
     /// Called when the spoken word changes: its text and where to look for it.
     var onWord: ((String?, String, SpokenPlace?, WordLocator?) -> Void)?
+    /// A reading that follows along on a page begins, at this sentence (well before its first word).
+    var onFollow: ((WordLocator, Int) -> Void)?
 
     private let settings: Settings
     private let audio: AudioOutput
@@ -404,6 +406,7 @@ final class Reader: ObservableObject {
             if startAt > 0, !quiet { flash("Carrying on where you stopped — ask again to start over") }
             self.locator = locator
             locator?.follow(parts)
+            lineUpPage(from: startAt)
             startWordTracking()
             self.onInterrupt = onInterrupt
             paragraphOf = mapped.map(\.paragraph)
@@ -414,6 +417,16 @@ final class Reader: ObservableObject {
             }
         }
         return started
+    }
+
+    /// Has the page read ahead of the first sentence that will be marked on it
+    /// (code isn't, nor is a piece without words).
+    private func lineUpPage(from start: Int) {
+        guard settings.highlightWords, let locator,
+              let first = chunks.indices.dropFirst(start).first(where: { i in
+                  !(i < technical.count && technical[i]) && chunks[i].contains { $0.isLetter || $0.isNumber }
+              }) else { return }
+        onFollow?(locator, first)
     }
 
     /// Captures the current reading so it can be resumed after an interruption.
@@ -451,6 +464,7 @@ final class Reader: ObservableObject {
         // Back to the page: the word highlight picks up where it left off.
         locator = s.locator
         locator?.follow(s.chunks)
+        lineUpPage(from: s.index)
         paragraphOf = s.paragraphOf
         resumeKey = s.resumeKey
         startWordTracking()
@@ -552,10 +566,6 @@ final class Reader: ObservableObject {
 
     /// Test only (see `AudioOutput.debugOpenDelay`).
     var debugOpenDelay: Double { get { audio.debugOpenDelay } set { audio.debugOpenDelay = newValue } }
-
-    /// Earbuds swallow what comes right after their stream opens. The first
-    /// word waits until they've had this long.
-    private static let earbudsWake: TimeInterval = 0.7
 
     /// A reading is probably about to start (a tap or shortcut): open the
     /// output now, while the text is still being found. Let go again soon if
@@ -1145,7 +1155,7 @@ final class Reader: ObservableObject {
             }
             if scheduled.isEmpty {
                 if holdsBack(from: i) { return }
-                startSound(at: i)
+                startSound(at: i, with: buffer)
             }
             scheduled.append(i)
             chunkFrames[i] = (scheduledFrames, Int(buffer.frameLength))
@@ -1166,7 +1176,7 @@ final class Reader: ObservableObject {
     /// after this. (Each new piece asks again; so does a timer at the end.)
     private func holdsBack(from i: Int) -> Bool {
         // The quiet while the earbuds wake counts too, and nobody minds a short breath.
-        var ready = (readStartedAt == nil ? 0 : quietFirst) + 0.15, next = i
+        var ready = (readStartedAt == nil ? 0 : cache[i].map(quietFirst) ?? 0) + 0.15, next = i
         // After a speed change the piece before is still playing.
         ready += Double(max(0, scheduledFrames - audio.player.position)) / audio.format.sampleRate
         while next < chunks.count, let b = cache[next] {
@@ -1193,11 +1203,11 @@ final class Reader: ObservableObject {
     }
 
     /// The first sound of a reading, or the first after the voice ran dry.
-    private func startSound(at i: Int) {
+    private func startSound(at i: Int, with buffer: AVAudioPCMBuffer) {
         if let t0 = readStartedAt {
             Log.write("read: first audio after \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
             readStartedAt = nil
-            let quiet = Int(audio.format.sampleRate * quietFirst)
+            let quiet = Int(audio.format.sampleRate * quietFirst(before: buffer))
             audio.player.scheduleSilence(frames: quiet)
             scheduledFrames += quiet
         }
@@ -1213,7 +1223,10 @@ final class Reader: ObservableObject {
         }
     }
     /// Silence before the first word: what's left of the earbuds' waking time.
-    private var quietFirst: TimeInterval { max(0.05, Self.earbudsWake - Date().timeIntervalSince(audio.openedAt)) }
+    private func quietFirst(before buffer: AVAudioPCMBuffer) -> TimeInterval {
+        VoicePace.quietFirst(open: Date().timeIntervalSince(audio.openedAt), lead: AudioOutput.leadIn(buffer),
+                             rate: audio.stretch.bypass ? 1 : Double(audio.stretch.rate))
+    }
     /// When the sound ran out mid-reading.
     private var drySince: Date?
 

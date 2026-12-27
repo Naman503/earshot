@@ -244,6 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }.store(in: &bag)
         reader.objectWillChange.sink { [weak self] in DispatchQueue.main.async { self?.hud.update() } }.store(in: &bag)
         reader.onWord = { [weak self] word, next, place, locator in self?.hud.showWord(word, next: next, at: place, locator: locator) }
+        reader.onFollow = { [weak self] locator, sentence in self?.hud.prepare(locator, sentence: sentence) }
         reader.onStateChange = { [weak self] state in
             guard let self else { return }
             self.hotKeys.setEscapeActive(state != .idle && self.settings.escapeStops)
@@ -1683,6 +1684,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let began = Date()
                     defer { Log.write("follow-test: \(Int(Date().timeIntervalSince(began) * 1000 / Double(max(1, found + missed)))) ms per word") }
                     let pieces = TextPrep.pieces(text, technical: s.technicalText)
+                    // The first word's marker: page read when it's spoken, or ahead of it.
+                    if let first = pieces.firstIndex(where: { !$0.technical }) {
+                        for ahead in [false, true, false, true] {
+                            loc.follow(pieces.map(\.text))
+                            if ahead { loc.prepare(sentence: first) }
+                            let t0 = Date()
+                            let box = loc.locate(at: SpokenPlace(sentence: first, range: NSRange(location: 0, length: 1)), "", next: "")
+                            Log.write("follow-test: first word \(box == nil ? "NOT found" : "found") in \(Int(Date().timeIntervalSince(t0) * 1000)) ms, page read \(ahead ? "ahead" : "then")")
+                        }
+                    }
                     loc.follow(pieces.map(\.text))
                     // Counts only: this runs on other apps' windows, whose text stays out of the log.
                     for (i, piece) in pieces.enumerated() where !piece.technical {

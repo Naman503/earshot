@@ -13,6 +13,19 @@ public struct VoicePace {
 
     public init() {}
 
+    /// Earbuds swallow what comes right after their stream opens: the first
+    /// word waits until they've had this long.
+    public static let earbudsWake: TimeInterval = 0.7
+    /// Soft first sounds (s, f, h) begin this much before a word is loud enough to count.
+    static let softStart: TimeInterval = 0.03
+
+    /// Silence to add before the first word, `open` seconds after the output
+    /// opened. `lead`: the quiet its own audio begins with, which passes the
+    /// time just as well. `rate`: how much faster than made both are played.
+    public static func quietFirst(open: TimeInterval, lead: TimeInterval, rate: Double = 1) -> TimeInterval {
+        max(0, max(0.1, earbudsWake - open) * rate - max(0, lead - softStart))
+    }
+
     /// A piece arrived: `took` seconds of the voice's time for `chars`,
     /// playing for `seconds`. `short`: the short first piece, where getting
     /// going counts for much of the time.

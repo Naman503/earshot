@@ -36,6 +36,8 @@ protocol WordLocator: AnyObject, Sendable {
     func locate(_ phrase: String, next: String) -> CGRect?
     /// All that will be read, sentence by sentence, before the first word.
     func follow(_ sentences: [String])
+    /// Does the slow part of finding `sentence` ahead of its first word.
+    func prepare(sentence: Int)
     /// The word at `place` in what `follow` was given (else as `locate`).
     func locate(at place: SpokenPlace, _ phrase: String, next: String) -> CGRect?
     /// The voice skips to another place: look for the next words on the whole page.
@@ -59,6 +61,10 @@ protocol WordLocator: AnyObject, Sendable {
     /// About 80 characters of the page's text starting at the word under `point`
     /// (for click-to-jump), or nil when no word is there.
     func textNear(point: CGPoint) -> String?
+}
+
+extension WordLocator {
+    func prepare(sentence: Int) {}
 }
 
 /// Letters and digits only, lowercased: "Earshot's," → "earshots".
@@ -2349,6 +2355,8 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
     private var map: ReadingMap?
     /// The `reading` that `map` was made for.
     private var mapVersion = 0
+    /// The page was read by `prepare`, and no word has been looked for since.
+    private var readAhead = false
     /// Times in a row the page was read again and said just the same.
     private var sameReads = 0
 
@@ -2356,17 +2364,15 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
 
     func locate(at place: SpokenPlace, _ phrase: String, next: String) -> CGRect? {
         guard let version = reading.withLock({ $0?.version }) else { return locate(phrase, next: next) }
-        if version != mapVersion {  // another reading, or this one cut differently: line it up anew
-            mapVersion = version
-            map = nil
-            loadedAt = .distantPast
-            emptyReads = 0
-            sameReads = 0
-        }
+        lineUpAnew(for: version)
+        let ahead = readAhead
+        readAhead = false
         if let box = mapped(place) {
             emptyReads = 0
             return box
         }
+        // Read ahead of the first word, but the page has changed since: once more, at once.
+        if ahead { return readPage(for: place) ? mapped(place) : nil }
         // The page was rebuilt (scrolled, a new reply), or this part of the text
         // wasn't on it yet: read it afresh.
         // A page that stays the same is asked ever less often.
@@ -2376,6 +2382,24 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
         // Sooner once it says something else: you're back from another chat.
         guard emptyReads < Self.quickReads || waited >= calm || changed else { return nil }
         return readPage(for: place) ? mapped(place) : nil
+    }
+
+    func prepare(sentence: Int) {
+        guard let version = reading.withLock({ $0?.version }), version != mapVersion else { return }
+        lineUpAnew(for: version)
+        _ = readPage(for: SpokenPlace(sentence: sentence, range: NSRange(location: 0, length: 1)))
+        readAhead = true
+    }
+
+    /// Another reading, or this one cut differently: forget how the last one lined up.
+    private func lineUpAnew(for version: Int) {
+        guard version != mapVersion else { return }
+        mapVersion = version
+        readAhead = false
+        map = nil
+        loadedAt = .distantPast
+        emptyReads = 0
+        sameReads = 0
     }
 
     /// The page isn't the one last read any more, judged by a text in its middle.

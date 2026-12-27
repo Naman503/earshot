@@ -91,6 +91,12 @@ final class HUD {
 
     // MARK: Follow-along word highlight
 
+    /// A reading is about to start: line it up with the page now, so the marker
+    /// is there with the first word rather than after reading the page for it.
+    func prepare(_ locator: WordLocator, sentence: Int) {
+        finder.async { locator.prepare(sentence: sentence) }
+    }
+
     /// Moves the marker to `word` on the page. Lookups run one at a time off
     /// the main thread; if the page is slow, words in between are skipped.
     func showWord(_ word: String?, next: String, at place: SpokenPlace? = nil, locator: WordLocator?) {
