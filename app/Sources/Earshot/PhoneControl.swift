@@ -126,6 +126,7 @@ final class PhoneControl {
                 usleep(3000)
             }
         case let .desktop(to):
+            if to == .left || to == .right, jump(right: to == .right) { return }
             // macOS takes Ctrl+Arrow as a desktop switch only with the fn flag.
             let arrow = CGKeyCode([.left: kVK_LeftArrow, .right: kVK_RightArrow, .up: kVK_UpArrow, .down: kVK_DownArrow][to]!)
             press(arrow, [.ctrl])
@@ -141,9 +142,68 @@ final class PhoneControl {
         }
     }
 
+    // MARK: Desktops
+
+    private var jumpsFailed = 0, jumpFailedAt = 0.0   // in a row; queue only
+
+    /// To the next desktop without the slide: each picture of a slide is a whole new screen
+    /// to send, and the phone gets the desktop itself only after all of them. A trackpad
+    /// swipe of almost no length but at great speed is over as it begins.
+    /// False: not done, the usual way is still open.
+    private func jump(right: Bool) -> Bool {
+        // Later versions want these events in another form, and can hang on this one.
+        guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion <= 26,
+              // Not working just now: no half second lost on each switch for a while.
+              jumpsFailed < 2 || CFAbsoluteTimeGetCurrent() - jumpFailedAt > 60,
+              let from = Desktops.place, right ? from.at < from.count - 1 : from.at > 0 else { return false }
+        guard let events = Self.swipe(right: right, source: source) else { return false }
+        for e in events {
+            e.setIntegerValueField(.eventSourceUserData, value: Self.mark)
+            e.post(tap: .cgSessionEventTap)
+        }
+        // Until it's there, so that a tap right behind it lands on the new desktop.
+        let began = CFAbsoluteTimeGetCurrent()
+        while CFAbsoluteTimeGetCurrent() - began < 0.7 {
+            usleep(5000)
+            if let now = Desktops.place, now != from {
+                jumpsFailed = 0
+                Log.write("phone control: desktop \(from.at + 1) to \(now.at + 1) in \(Int((CFAbsoluteTimeGetCurrent() - began) * 1000)) ms")
+                return true
+            }
+        }
+        jumpsFailed += 1
+        jumpFailedAt = CFAbsoluteTimeGetCurrent()
+        Log.write("phone control: the quick desktop switch did nothing; using Ctrl+Arrow")
+        return false
+    }
+
+    /// The Dock's swipe between desktops, which CGEvent has no public names for: 30 is the
+    /// event, 110 its kind (23: a Dock swipe), 123 the way (1: sideways), 124 how far,
+    /// 129 and 130 how fast, 132 the phase. With only a start and an end, Mission Control
+    /// doesn't take it. (Found by the InstantSpaceSwitcher project, MIT.)
+    static func swipe(right: Bool, source: CGEventSource?) -> [CGEvent]? {
+        let way = right ? 1.0 : -1.0
+        var all: [CGEvent] = []
+        for phase in [Phase.began, .changed, .ended] {
+            guard let e = CGEvent(source: source), let type = CGEventType(rawValue: 30) else { return nil }
+            e.type = type
+            e.flags = []
+            for (field, value) in [(110, 23), (132, phase.rawValue), (123, 1)] as [(UInt32, Int64)] {
+                guard let f = CGEventField(rawValue: field) else { return nil }
+                e.setIntegerValueField(f, value: value)
+            }
+            for (field, value) in [(124, way * 0.000016), (129, way * 2000), (130, way * 2000)] as [(UInt32, Double)] {
+                guard let f = CGEventField(rawValue: field) else { return nil }
+                e.setDoubleValueField(f, value: value)
+            }
+            all.append(e)
+        }
+        return all
+    }
+
     // MARK: Pinch
 
-    private enum PinchPhase: Int64 { case began = 1, changed = 2, ended = 4 }
+    private enum Phase: Int64 { case began = 1, changed = 2, ended = 4 }
 
     private func endPinch() {
         guard pinching else { return }
@@ -153,7 +213,7 @@ final class PhoneControl {
 
     /// What a trackpad sends for two fingers moving apart. CGEvent has no public names for it:
     /// 29 is a gesture, 110 its kind (8: zoom), 113 the amount and 132 the phase.
-    private func pinch(_ by: Double, _ phase: PinchPhase) {
+    private func pinch(_ by: Double, _ phase: Phase) {
         guard let e = CGEvent(source: source), let gesture = CGEventType(rawValue: 29),
               let kind = CGEventField(rawValue: 110), let amount = CGEventField(rawValue: 113),
               let state = CGEventField(rawValue: 132) else { return }
