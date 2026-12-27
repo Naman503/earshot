@@ -11,10 +11,48 @@ import Foundation
 /// Needs the one-time "record this computer's audio" permission (macOS 14.2+).
 @MainActor
 final class Ducker {
-    private var tapID = AudioObjectID(kAudioObjectUnknown)
-    private var aggregateID = AudioObjectID(kAudioObjectUnknown)
-    private var procID: AudioDeviceIOProcID?
+    /// What the tap is made of. Setting it up or taking it down normally takes
+    /// 0.1 s but can take seconds on a busy Mac, so both happen on `queue`,
+    /// never on the main thread.
+    private struct Tap: Sendable {
+        var tapID = AudioObjectID(kAudioObjectUnknown)
+        var aggregateID = AudioObjectID(kAudioObjectUnknown)
+        nonisolated(unsafe) var procID: AudioDeviceIOProcID?
+    }
+
+    /// How a request to turn others down went.
+    enum Outcome {
+        /// Others are down (the tap was still there from before).
+        case ready
+        /// Others are down, and the output was just reconfigured: give the
+        /// device a moment before starting speech.
+        case fresh
+        /// Nothing else is playing, or the request was dropped meanwhile.
+        case nothingToDo
+        /// Not possible: the caller can fall back to pausing.
+        case unavailable
+    }
+
+    private enum Built: Sendable {
+        case tap(Tap)
+        case nothingPlaying
+        case failed(String, retryable: Bool)
+    }
+
+    #if TEST_COMMANDS
+    /// A Mac that takes this much longer to set the tap up.
+    var testSlow = 0.0
+    /// Set the tap up even with nothing playing.
+    var testAlways = false
+    #endif
+
+    private let queue = DispatchQueue(label: "earshot.duck", qos: .userInitiated)
+    private var tap: Tap?
+    private var building = false
+    /// Who asked while the tap was being built.
+    private var waiting: [(Outcome) -> Void] = []
     private let gain = Gain()
+    /// Others are, or are about to be, turned down.
     private(set) var active = false
     /// Set after a failure (e.g. permission denied) so callers can fall back to pausing.
     private(set) var unavailable = false
@@ -27,34 +65,65 @@ final class Ducker {
         let step: Float = 1.0 / 7200
     }
 
-    /// True while the tap and aggregate device exist (including the idle linger).
-    private var built: Bool { aggregateID != kAudioObjectUnknown }
-
-    /// Ducks other audio to `level` (0…1). Returns false when ducking isn't possible.
-    /// `freshlyBuilt` tells the caller the output was just reconfigured, so it
-    /// should give the device a moment before starting speech.
-    @discardableResult
-    func duck(to level: Double, freshlyBuilt: UnsafeMutablePointer<Bool>? = nil) -> Bool {
+    /// Ducks other audio to `level` (0…1), if anything else is playing. `done`
+    /// runs on the main thread: at once when the tap still exists, else once
+    /// it's built.
+    func duck(to level: Double, done: @escaping (Outcome) -> Void) {
         gain.target = Float(max(0, min(level, 1)))
-        if active { return true }
-        if built {
+        if tap != nil {
             active = true  // reuse the lingering tap: no device reconfiguration
-            return true
+            done(.ready)
+            return
         }
-        guard !unavailable else { return false }
-        do {
-            try build()
-            freshlyBuilt?.pointee = true
-            active = true
-            Log.write("duck: other audio at \(Int(level * 100))%")
-            return true
-        } catch {
-            Log.write("duck: unavailable (\(error)) — falling back to pausing")
-            teardown()
+        active = true
+        waiting.append(done)
+        guard !building else { return }
+        building = true
+        let gain = gain, unavailable = unavailable
+        #if TEST_COMMANDS
+        let slow = testSlow, always = testAlways
+        #else
+        let slow = 0.0, always = false
+        #endif
+        queue.async { [weak self] in
+            let started = Date()
+            let built: Built
+            if slow > 0 { Thread.sleep(forTimeInterval: slow) }
+            if !always, MediaControl.playingProcesses().isEmpty {
+                built = .nothingPlaying
+            } else if unavailable {
+                built = .failed("", retryable: false)
+            } else {
+                built = Self.build(gain)
+            }
+            let took = Date().timeIntervalSince(started)
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.finish(built, took: took) } }
+        }
+    }
+
+    private func finish(_ built: Built, took: TimeInterval) {
+        building = false
+        let outcome: Outcome
+        switch built {
+        case .tap(let new):
+            tap = new
+            Log.write("duck: other audio at \(Int(gain.target * 100))% (set up in \(Int(took * 1000)) ms)")
+            outcome = active ? .fresh : .nothingToDo
+            // The reading ended meanwhile: keep it a while, as after any other.
+            if !active { linger() }
+        case .nothingPlaying:
+            active = false
+            outcome = .nothingToDo
+        case .failed(let why, let retryable):
+            if !unavailable { Log.write("duck: unavailable (\(why)) — falling back to pausing") }
             // A missing permission or API failure sticks; a timing problem doesn't.
-            unavailable = (error as? Failure)?.retryable != true
-            return false
+            unavailable = !retryable
+            outcome = active ? .unavailable : .nothingToDo
+            active = false
         }
+        let callers = waiting
+        waiting = []
+        callers.forEach { $0(outcome) }
     }
 
     /// Fades other audio back up. The tap lingers (passing audio through at
@@ -64,19 +133,21 @@ final class Ducker {
         guard active else { return }
         gain.target = 1
         active = false
+        linger()
+    }
+
+    private func linger() {
         releaseToken += 1
         let token = releaseToken
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
-            guard let self, !self.active, token == self.releaseToken else { return }
-            self.teardown()
+            guard let self, !self.active, token == self.releaseToken, let old = self.tap else { return }
+            self.tap = nil
+            self.queue.async { Self.takeDown(old) }
             Log.write("duck: released")
         }
     }
 
     private var releaseToken = 0
-
-    /// Built and idle, passing audio through at full volume.
-    var isLingering: Bool { built && !active }
 
     /// Lets a later attempt try again (e.g. after the user grants permission).
     func resetAvailability() { unavailable = false }
@@ -86,11 +157,23 @@ final class Ducker {
         var retryable = false
     }
 
-    private func check(_ status: OSStatus, _ what: String) throws {
+    nonisolated private static func check(_ status: OSStatus, _ what: String) throws {
         guard status == noErr else { throw Failure(description: "\(what) failed (\(status))") }
     }
 
-    private func build() throws {
+    nonisolated private static func build(_ gain: Gain) -> Built {
+        var made = Tap()
+        gain.current = 1
+        do {
+            try build(gain, into: &made)
+            return .tap(made)
+        } catch {
+            takeDown(made)
+            return .failed("\(error)", retryable: (error as? Failure)?.retryable == true)
+        }
+    }
+
+    nonisolated private static func build(_ gain: Gain, into made: inout Tap) throws {
         // Everything except Earshot itself.
         var pid = ProcessInfo.processInfo.processIdentifier
         var me = AudioObjectID(kAudioObjectUnknown)
@@ -106,7 +189,7 @@ final class Ducker {
         description.name = "Earshot ducking"
         description.isPrivate = true
         description.muteBehavior = .mutedWhenTapped
-        try check(AudioHardwareCreateProcessTap(description, &tapID), "create tap")
+        try check(AudioHardwareCreateProcessTap(description, &made.tapID), "create tap")
 
         let outputID = CoreAudioQuery.defaultOutputID
         guard let outputUID = CoreAudioQuery.string(outputID, kAudioDevicePropertyDeviceUID) else {
@@ -123,14 +206,13 @@ final class Ducker {
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString,
                                                kAudioSubTapDriftCompensationKey: true]],
         ]
-        try check(AudioHardwareCreateAggregateDevice(config as CFDictionary, &aggregateID), "create aggregate")
+        try check(AudioHardwareCreateAggregateDevice(config as CFDictionary, &made.aggregateID), "create aggregate")
 
-        let gain = self.gain
-        let status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, nil) { _, input, _, output, _ in
-            Self.mix(input, into: output, gain: gain)
+        let status = AudioDeviceCreateIOProcIDWithBlock(&made.procID, made.aggregateID, nil) { _, input, _, output, _ in
+            mix(input, into: output, gain: gain)
         }
         try check(status, "create IO proc")
-        try check(AudioDeviceStart(aggregateID, procID), "start")
+        try check(AudioDeviceStart(made.aggregateID, made.procID), "start")
     }
 
     /// Copies the tapped audio to the output at the ramped gain (real-time thread).
@@ -156,18 +238,14 @@ final class Ducker {
         gain.current = g
     }
 
-    private func teardown() {
-        if aggregateID != kAudioObjectUnknown {
-            if let procID {
-                AudioDeviceStop(aggregateID, procID)
-                AudioDeviceDestroyIOProcID(aggregateID, procID)
+    nonisolated private static func takeDown(_ old: Tap) {
+        if old.aggregateID != kAudioObjectUnknown {
+            if let procID = old.procID {
+                AudioDeviceStop(old.aggregateID, procID)
+                AudioDeviceDestroyIOProcID(old.aggregateID, procID)
             }
-            AudioHardwareDestroyAggregateDevice(aggregateID)
+            AudioHardwareDestroyAggregateDevice(old.aggregateID)
         }
-        if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
-        procID = nil
-        aggregateID = AudioObjectID(kAudioObjectUnknown)
-        tapID = AudioObjectID(kAudioObjectUnknown)
-        gain.current = 1
+        if old.tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(old.tapID) }
     }
 }

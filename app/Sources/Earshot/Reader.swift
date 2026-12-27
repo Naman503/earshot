@@ -116,6 +116,8 @@ final class Reader: ObservableObject {
     /// saved settings (a test that changed them and was cut short left Earshot
     /// at volume 0).
     var testMuted = false
+    /// Test only: turn other audio down in a muted reading too.
+    var testDucking = false
     /// Test only: a muted reading takes the media keys too.
     var testMediaKeys = false
     /// No allowed output (no headphones) for a reading the user asked for:
@@ -490,11 +492,12 @@ final class Reader: ObservableObject {
         if effectiveMediaPolicy == .pauseAndResume, !testMuted, !duringCall, !CallWatch.shared.inCall, !media.hasPaused { media.pauseOthers() }
         // The output opens off the main thread; the reading carries on once
         // it's open (a newer reading or a stop in between cancels this one).
-        let startID = readID
+        startToken += 1
+        let token = startToken
         setState(.preparing)
         outputReady = false
         audio.prepareAsync(device: device) { [weak self] error in
-            guard let self, self.readID == startID else { return }
+            guard let self, self.startToken == token else { return }
             self.outputReady = true
             if let error {
                 self.readID += 1
@@ -505,19 +508,31 @@ final class Reader: ObservableObject {
                 self.flash("Couldn't start audio: \(error.localizedDescription)")
                 return
             }
-            let settleFirst = self.quietOthers()
             self.deviceID = device.id
             self.applyAudioSettings()
             self.startWordTracking()
-            if settleFirst {
-                // Ducking just reconfigured the output; let it settle before speaking.
-                let id = self.readID
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                    guard let self, self.readID == id, self.state != .paused else { return }
+            // Others are turned down first, off the main thread; the voice
+            // waits for that, but never long.
+            var begun = false
+            let begin = { [weak self] (delay: TimeInterval) in
+                guard !begun else { return }
+                begun = true
+                let go = { [weak self] in
+                    guard let self, self.startToken == token, self.state != .paused else { return }
                     self.audio.playSafely()
                 }
-            } else {
-                self.audio.playSafely()
+                if delay > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: go) } else { go() }
+            }
+            self.quietOthers { fresh in
+                // Ducking just reconfigured the output; let it settle before speaking.
+                begin(fresh ? 0.3 : 0)
+            }
+            if !begun {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.longestDuckWait) {
+                    guard !begun else { return }
+                    if self.startToken == token { Log.write("read: other audio is slow to turn down — starting anyway") }
+                    begin(0)
+                }
             }
             self.fill()
             // Sentences made while the output was opening are waiting: queue
@@ -527,6 +542,13 @@ final class Reader: ObservableObject {
         }
         return true
     }
+
+    /// Counts starts and stops only. A speed change also moves `readID` on (the
+    /// voice is asked again), but the reading still has to begin.
+    private var startToken = 0
+
+    /// The voice starts after this long even if other audio isn't down yet.
+    private static let longestDuckWait: TimeInterval = 1
 
     /// Test only (see `AudioOutput.debugOpenDelay`).
     var debugOpenDelay: Double { get { audio.debugOpenDelay } set { audio.debugOpenDelay = newValue } }
@@ -557,6 +579,7 @@ final class Reader: ObservableObject {
         }
         rememberPlace()
         readID += 1
+        startToken += 1
         outputReady = true  // a start still waiting on the output is cancelled
         playToken += 1
         audio.player.stop()
@@ -1403,15 +1426,14 @@ final class Reader: ObservableObject {
     func resumeMedia() { restoreOthers() }
 
     /// Ducks (or, if that isn't possible, pauses) other audio per the media
-    /// setting — only when something else is actually playing. Returns true when
-    /// the output was just reconfigured and speech should wait a moment.
-    @discardableResult
-    private func quietOthers() -> Bool {
-        guard effectiveMediaPolicy == .duck, !testMuted, !duringCall, !CallWatch.shared.inCall else { return false }
-        guard ducker.isLingering || !MediaControl.playingApps().isEmpty else { return false }
-        var fresh = false
-        if !ducker.duck(to: settings.duckLevel, freshlyBuilt: &fresh), !media.hasPaused { media.pauseOthers() }
-        return fresh
+    /// setting — only when something else is actually playing. `then` gets true
+    /// when the output was just reconfigured and speech should wait a moment.
+    private func quietOthers(then: ((Bool) -> Void)? = nil) {
+        guard effectiveMediaPolicy == .duck, !testMuted || testDucking, !duringCall, !CallWatch.shared.inCall else { then?(false); return }
+        ducker.duck(to: settings.duckLevel) { [weak self] outcome in
+            if let self, outcome == .unavailable, self.isActive, !self.media.hasPaused { self.media.pauseOthers() }
+            then?(outcome == .fresh)
+        }
     }
 
     private func restoreOthers() {

@@ -9,5 +9,6 @@ macOS menu-bar read-aloud app: Swift package in `app/`, voice engine in `engine/
   - Words from the screen, titles and names go in the log only through `Log.quote` (lengths, unless "Keep pieces of what's read in the log" is on; always on in a test build).
   - `--finder-test` highlight finder and tables, `--ramp-test[=full|=changes]` gradual speed, `--one-line-test` earbuds that open slowly.
   - `--settings-shot=<page>|<file.png>` and `--menu-shot=<file.png>` draw the screens off screen.
+  - `--margin-test=Claude` taps beside the text (reads nothing aloud), `--duck-test=3` other audio that is slow to turn down (`=0` sets it up for real, at full volume).
   - `--media-keys-test` presses real media keys: only when Earshot is the "now playing" app, or they reach another one.
 - **Installing:** only while nothing is being read. Sign with the usual certificate (`SIGN_IDENTITY`), or macOS drops the permissions.

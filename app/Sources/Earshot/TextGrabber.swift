@@ -94,12 +94,15 @@ final class TextGrabber {
         if !Self.debugForceOCR {
             for wait in [150, 300] {
                 try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000)
+                // It was a double tap (to stop, say): nobody wants this text.
+                if Task.isCancelled { return nil }
                 if let g = axGrab(unit, at: point), !g.text.isEmpty {
                     Log.write("grab: page text found on a second look (after \(wait) ms)")
                     return g
                 }
             }
         }
+        if Task.isCancelled { return nil }
         Log.write("grab: no accessible text at \(point), trying OCR")
         return await ocrGrab(unit, at: point)
     }
@@ -153,6 +156,13 @@ final class TextGrabber {
 
     // MARK: Accessibility
 
+    /// True when `el` is the line of text picked for a tap in the margin beside
+    /// it, and `found` (the text it gave) really is that line's.
+    private func isBeside(_ point: CGPoint, _ el: AXUIElement, in found: CGRect) -> Bool {
+        guard role(el) == "AXStaticText", let line = frame(el), !line.contains(point), found.intersects(line) else { return false }
+        return TapAim.distance(to: line, from: point, inColumn: true) != nil
+    }
+
     private func axGrab(_ unit: GrabUnit, at point: CGPoint) -> Grab? {
         guard var el = element(at: point) else { return nil }
         var pid: pid_t = 0
@@ -178,7 +188,7 @@ final class TextGrabber {
             // gave a nav badge for a tap on a job description). A sentence or
             // paragraph must be under the pointer; otherwise keep looking.
             if [.sentence, .paragraph].contains(unit), let f = g.frame,
-               !f.insetBy(dx: -80, dy: -80).contains(point) {
+               !f.insetBy(dx: -80, dy: -80).contains(point), !isBeside(point, el, in: f) {
                 Log.write("grab: web text was at \(f), not under the pointer \(point) — using the element instead")
             } else {
                 return g
@@ -1589,6 +1599,7 @@ final class TextGrabber {
     nonisolated(unsafe) static var testHitPID: pid_t?
 
     func elementForTest(at p: CGPoint) -> AXUIElement? { element(at: p) }
+    func frameForTest(_ el: AXUIElement) -> CGRect? { frame(el) }
     func describeForTest(_ el: AXUIElement, at p: CGPoint) -> String {
         let n = blockNeighbours(of: runUnderPointer(el, at: p), tappedAt: wordOffset(in: runUnderPointer(el, at: p), at: p))
         return "\(role(el) ?? "?") “\((string(el, kAXValueAttribute) ?? "").prefix(40))” word at \(wordOffset(in: el, at: p).map(String.init) ?? "nil"), block “\((n?.current ?? "nil").prefix(70))” tap \(n?.tapAt.map(String.init) ?? "nil")"
@@ -1672,8 +1683,8 @@ final class TextGrabber {
         if best == nil, r != "AXScrollArea" {
             let deadline = Date().addingTimeInterval(0.35)
             visited = 0
-            // A tap in the gap between paragraphs or just left of the text hits
-            // no text at all: then take the nearest line within 30 px.
+            // A tap in the gap between paragraphs or in the margin beside the
+            // text hits no text at all: then take the line level with it.
             var near: (AXUIElement, CGFloat)?
             // First skipping blocks whose box is plainly elsewhere (fast); then,
             // if that found nothing, every block (a box can also be stale).
@@ -1691,9 +1702,7 @@ final class TextGrabber {
                             let area = f.width * f.height
                             if best == nil || area < best!.1 { best = (c, area) }
                         } else {
-                            let dx = max(f.minX - p.x, 0, p.x - f.maxX), dy = max(f.minY - p.y, 0, p.y - f.maxY)
-                            let d = dy * 3 + dx  // the same line matters most
-                            if dy <= 30, dx <= 100, near == nil || d < near!.1 { near = (c, d) }
+                            if let d = TapAim.distance(to: f, from: p, inColumn: r != "AXWebArea"), near == nil || d < near!.1 { near = (c, d) }
                         }
                     } else {
                         walkAll(c)

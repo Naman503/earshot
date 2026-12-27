@@ -176,6 +176,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         trackpad.onGesture = { [weak self] g in
+            // Text looked for since the first tap that this gesture didn't use
+            // (a double tap to stop): don't go on to read the screen for it.
+            defer { self?.dropEarlyGrab() }
             guard let self, self.settings.gesturesEnabled, let action = self.settings.gestures[g], action != .none else { return }
             // A desktop switch (four-finger swipe) right around it: it was a swipe.
             if self.dockSwipes.swipingNow {
@@ -485,6 +488,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Text being found since the first tap of a possible single tap.
     private var earlyGrab: (unit: GrabUnit, point: CGPoint, at: Date, task: Task<Grab?, Never>)?
 
+    private func dropEarlyGrab() {
+        earlyGrab?.task.cancel()
+        earlyGrab = nil
+    }
+
     /// Set while a trackpad tap is acted on.
     private var tappedAt: CGPoint?
 
@@ -504,6 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             early = e.task
             started = e.at
         }
+        if early == nil { dropEarlyGrab() }
         earlyGrab = nil
         // Open the earbuds' stream while the text is found (the grab runs off
         // the main thread, so this overlaps it).
@@ -1886,6 +1895,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             case "--render-settings":
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.renderSettings(to: value) }
+            case "--margin-test":
+                // "App": pretends to tap in the empty margin left of the text visible in
+                // that app, level with a word. Page text only: no pointer, no sound.
+                let grabber = self.grabber
+                guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == value }) else { break }
+                Task.detached {
+                    TextGrabber.testHitPID = app.processIdentifier
+                    defer { TextGrabber.testHitPID = nil }
+                    grabber.enableWebAccessibility(pid: app.processIdentifier)
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                    var good = 0, bad = 0, slowest = 0.0
+                    let words = grabber.visibleWords(pid: app.processIdentifier, every: 9).prefix(200)
+                    // Words of the chat's own column: the one most lines are in.
+                    let lefts = Dictionary(grouping: words.compactMap { w in grabber.elementForTest(at: w.0).flatMap { grabber.frameForTest($0) }.map { Int($0.minX) } }, by: { $0 })
+                    guard let left = lefts.max(by: { $0.value.count < $1.value.count })?.key else { Log.write("margin-test: no text"); return }
+                    for (point, word, _) in words where point.x > CGFloat(left) && point.x < CGFloat(left) + 560 {
+                        guard good + bad < 12, let direct = await grabber.grab(.paragraph, at: point), direct.source == "web text markers" else { continue }
+                        let t = Date()
+                        // As a double tap would: dropped before the screen is read.
+                        let tap = CGPoint(x: CGFloat(left) - 130, y: point.y)
+                        let look = Task { await grabber.grab(.paragraph, at: tap) }
+                        let stop = Task { try? await Task.sleep(nanoseconds: 700_000_000); look.cancel() }
+                        let g = await look.value
+                        stop.cancel()
+                        slowest = max(slowest, Date().timeIntervalSince(t))
+                        if let g, g.source == "web text markers", normalizedWord(g.text) == normalizedWord(direct.text) { good += 1 } else {
+                            bad += 1
+                            Log.write("margin-test: level with “\(word)” in “\(direct.text.prefix(50))” gave \(g?.source ?? "nothing") “\(g?.text.prefix(50) ?? "")”")
+                        }
+                    }
+                    Log.write("margin-test: \(good) of \(good + bad) margin taps read the text level with them (text starts at x \(left)); slowest \(Int(slowest * 1000)) ms")
+                }
+            case "--duck-test":
+                // "seconds": a muted reading while turning other audio down takes that long
+                // ("0": really sets it up, at full volume, so nothing changes to the ear).
+                waitForEngine {
+                    let r = self.reader!
+                    r.testMuted = true
+                    r.testDucking = true
+                    r.ducker.testAlways = value == "0"
+                    r.ducker.testSlow = Double(value) ?? 0
+                    self.settings.duckLevel = 1
+                    self.settings.mediaPolicy = .duck
+                    self.audio.testVirtualOutput = true
+                    var worst = 0.0, last = Date()
+                    let t = Timer(timeInterval: 0.02, repeats: true) { _ in worst = max(worst, Date().timeIntervalSince(last)); last = Date() }
+                    RunLoop.main.add(t, forMode: .common)
+                    Log.write("duck-test: reading")
+                    last = Date()
+                    r.read("The first sentence is here. The second one follows it, and the third ends the test.", source: "muted test", quiet: true)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 7) {
+                        t.invalidate()
+                        r.stop()
+                        Log.write("duck-test: the app was never held up for more than \(Int(worst * 1000)) ms")
+                    }
+                }
             case "--say":
                 waitForEngine { self.reader.read(value, source: "--say") }
             case "--media-test":
