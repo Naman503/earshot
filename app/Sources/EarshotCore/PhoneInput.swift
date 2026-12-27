@@ -19,7 +19,13 @@ public enum PhoneInput: Equatable {
     case text(String)
     /// Desktop to the left or right, up for all windows, down for the app's windows.
     case desktop(Direction)
+    /// Two fingers on a trackpad, at the pointer: how much bigger since the last one (0.1 is
+    /// 10%, below 0 is smaller).
+    case pinch(Double)
+    case pinchEnded
 
+    /// The most one pinch event may zoom: fingers send many small ones.
+    public static let maxPinch = 0.5
     public static let maxText = 4000
 
     public init?(json: Data) {
@@ -57,6 +63,10 @@ public enum PhoneInput: Equatable {
         case "d":
             guard let to = (o["to"] as? String).flatMap(Direction.init(rawValue:)) else { return nil }
             self = .desktop(to)
+        case "z":
+            if o["end"] as? Bool == true { self = .pinchEnded; return }
+            guard let by = number("by") else { return nil }
+            self = .pinch(max(-Self.maxPinch, min(Self.maxPinch, by)))
         default: return nil
         }
     }

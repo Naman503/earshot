@@ -11,13 +11,16 @@ final class PhoneInputTests: XCTestCase {
         XCTAssertEqual(read(#"{"t":"k","c":36,"p":"press"}"#), .key(code: 36, .press, []))
         XCTAssertEqual(read(#"{"t":"s","s":"héllo 👋"}"#), .text("héllo 👋"))
         XCTAssertEqual(read(#"{"t":"d","to":"left"}"#), .desktop(.left))
+        XCTAssertEqual(read(#"{"t":"z","by":-0.04}"#), .pinch(-0.04))
+        XCTAssertEqual(read(#"{"t":"z","by":9}"#), .pinch(PhoneInput.maxPinch))
+        XCTAssertEqual(read(#"{"t":"z","end":true}"#), .pinchEnded)
     }
 
     func testRefusesAnythingElse() {
         for bad in ["", "[]", "{}", #"{"t":"x"}"#, #"{"t":"m","x":"1","y":0}"#, #"{"t":"b","b":"nose","d":true}"#,
                     #"{"t":"b","b":"left"}"#, #"{"t":"k","c":400,"p":"press"}"#, #"{"t":"k","c":1.5,"p":"press"}"#,
                     #"{"t":"k","c":36,"p":"hold"}"#, #"{"t":"k","c":36,"p":"press","m":["hyper"]}"#,
-                    #"{"t":"s","s":""}"#, #"{"t":"d","to":"moon"}"#] {
+                    #"{"t":"s","s":""}"#, #"{"t":"z"}"#, #"{"t":"z","by":"1"}"#, #"{"t":"d","to":"moon"}"#] {
             XCTAssertNil(read(bad), bad)
         }
         XCTAssertNil(read(#"{"t":"s","s":""# + String(repeating: "a", count: 4001) + #""}"#))

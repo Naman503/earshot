@@ -25,6 +25,7 @@ final class PhoneControl {
     private var clicks: Int64 = 0, lastClickAt = 0.0
     private var lastClick: (button: PhoneInput.Button, at: CGPoint)?
     private var second = 0.0, count = 0
+    private var pinching = false, pinches = 0
     // Any thread, under the lock.
     private let lock = NSLock()
     private var generation = 0   // goes up when control ends: what is still queued is dropped
@@ -38,7 +39,7 @@ final class PhoneControl {
 
     func post(_ input: PhoneInput) {
         let letsGo = switch input {
-        case .button(_, down: false, _), .key(_, .up, _): true   // must always work, or a button stays down
+        case .button(_, down: false, _), .key(_, .up, _), .pinchEnded: true   // must always work, or a button stays down
         default: false
         }
         let cost = if case .text(let s) = input { PhoneInput.pieces(s).count } else { 1 }
@@ -74,6 +75,7 @@ final class PhoneControl {
             for k in self.heldKeys { self.key(k, down: false, []) }
             self.held = []
             self.heldKeys = []
+            self.endPinch()
         }
     }
 
@@ -127,7 +129,41 @@ final class PhoneControl {
             // macOS takes Ctrl+Arrow as a desktop switch only with the fn flag.
             let arrow = CGKeyCode([.left: kVK_LeftArrow, .right: kVK_RightArrow, .up: kVK_UpArrow, .down: kVK_DownArrow][to]!)
             press(arrow, [.ctrl])
+        case let .pinch(by):
+            guard placed else { return }
+            if !pinching { pinching = true; pinch(0, .began) }
+            pinch(by, .changed)
+            // Its end can get lost with the connection.
+            pinches += 1
+            let this = pinches
+            queue.asyncAfter(deadline: .now() + 1) { if this == self.pinches { self.endPinch() } }
+        case .pinchEnded: endPinch()
         }
+    }
+
+    // MARK: Pinch
+
+    private enum PinchPhase: Int64 { case began = 1, changed = 2, ended = 4 }
+
+    private func endPinch() {
+        guard pinching else { return }
+        pinching = false
+        pinch(0, .ended)
+    }
+
+    /// What a trackpad sends for two fingers moving apart. CGEvent has no public names for it:
+    /// 29 is a gesture, 110 its kind (8: zoom), 113 the amount and 132 the phase.
+    private func pinch(_ by: Double, _ phase: PinchPhase) {
+        guard let e = CGEvent(source: source), let gesture = CGEventType(rawValue: 29),
+              let kind = CGEventField(rawValue: 110), let amount = CGEventField(rawValue: 113),
+              let state = CGEventField(rawValue: 132) else { return }
+        e.type = gesture
+        e.setIntegerValueField(kind, value: 8)
+        e.setDoubleValueField(amount, value: by)
+        e.setIntegerValueField(state, value: phase.rawValue)
+        e.location = pointer
+        e.flags = []
+        send(e)
     }
 
     // MARK: Pointer
