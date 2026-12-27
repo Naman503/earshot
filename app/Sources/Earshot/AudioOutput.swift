@@ -162,6 +162,10 @@ final class AudioOutput: ObservableObject {
     /// other allowed device that is connected. Nil means stay quiet.
     func target(settings: Settings) -> OutputDevice? {
         refreshDevices()
+        #if TEST_COMMANDS
+        // Muted tests with no headphones around: a virtual output, never the speakers.
+        if testVirtualOutput, let d = devices.first(where: { $0.transport == kAudioDeviceTransportTypeVirtual && !$0.name.hasPrefix("Background Music") }) { return d }
+        #endif
         // Heard on the phone only: Earshot's sound goes over the phone link and the Mac's
         // mixer is at zero, so any real output will do (the Mac's own first).
         if PhoneLink.shared.phoneOnly || PhoneMode.phoneListening,
@@ -184,6 +188,9 @@ final class AudioOutput: ObservableObject {
     private var lastWasPhone = false
     /// Set by the reader while "Read anyway" holds for the tab in front.
     var speakersAllowed = false
+    #if TEST_COMMANDS
+    var testVirtualOutput = false
+    #endif
     /// Test only: behave as if no allowed output were connected.
     var debugNothingAllowed = false
 

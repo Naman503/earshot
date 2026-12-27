@@ -119,7 +119,8 @@ final class HUD {
     /// so the word sits a third of the way down.
     /// `pageEnd`: nil = not measured; .some(nil) = no text below the window
     /// (the page's end is in view); .some(y) = the lowest text below it ends at y.
-    private func follow(_ box: CGRect, in view: CGRect, textEnd pageEnd: CGFloat?? = nil) {
+    /// `area`: the text's own scrolling area, nil when the pointer isn't over it.
+    private func follow(_ box: CGRect, in view: CGRect, area: CGRect?, textEnd pageEnd: CGFloat?? = nil) {
         guard let locator = lastLocator, !scroller.isBusy else { return }
         learnLineGap(box)
         let gap = lineGap ?? max(box.height * 1.6, 18)
@@ -140,15 +141,11 @@ final class HUD {
         guard nearBottom || outOfSight else { return }
         if glidesGaveUp { skip("glides stopped moving the page earlier; waiting for you to scroll"); return }
 
-        // Scrolls go where the pointer is, so glide only with it resting over
-        // the page; otherwise, once the word leaves the window, bring it into
-        // view the plain way.
-        guard SmoothScroller.canScroll(pid: locator.pid, view: view) else {
-            skip("the pointer isn't over the page and this app ignores scrolls sent to it")
-            guard outOfSight, settings.autoScrollJumpOffPointer, Date().timeIntervalSince(lastAutoScroll) > 0.8 else { return }
-            lastAutoScroll = Date()
-            stats.scrolled += 1
-            finder.async { _ = locator.scrollToKeepVisible() }
+        // Never while you're elsewhere: a scroll goes to whatever is under the
+        // pointer, and a page moving behind your back is a nuisance anyway.
+        // Words go on being placed, so it catches up once the pointer is back.
+        guard let area, SmoothScroller.pointerOver(pid: locator.pid, area: area) else {
+            skip("the pointer isn't over the text being read")
             return
         }
         // The page didn't move last time (its end): only try again once the
@@ -197,10 +194,9 @@ final class HUD {
         glideEnd = pageEnd.flatMap { $0 } ?? view.maxY
         gliding = true
         beginTracking(locator, glide: true, dir: dy > 0 ? 1 : -1)
-        // Aim straight-to-app scrolls at the text column, mid-window.
-        let anchor = CGPoint(x: max(view.minX + 20, min(view.maxX - 20, box.minX + 10)), y: view.midY)
-        let pageEnd0 = glideEnd ?? view.maxY
-        scroller.scroll(by: dy, pid: locator.pid, view: view, anchor: anchor, duration: duration, easing: settings.autoScrollEasing, step: { [weak self] delta, _ in
+        scroller.scroll(by: dy, duration: duration, easing: settings.autoScrollEasing, area: area, while: { [weak self] in
+            self?.sourceInFront == true && SmoothScroller.pointerOver(pid: locator.pid, area: area)
+        }, step: { [weak self] delta, _ in
             self?.trackMoved(delta)  // the highlight moves with the page, in the same step
         }, done: { [weak self] in
             // Apps like Claude report where text is a beat after it moves, so
@@ -219,14 +215,13 @@ final class HUD {
                         guard let now else { return }
                         let moved = startY - now.midY
                         Log.write("highlight: glide \(Int(dy)) px in \(String(format: "%.2f", duration)) s, text moved \(Int(moved)) px")
-                        // Moved much less than asked: the page hit its end.
-                        // Sent straight to the app and nothing moved, though there
-                        // was page left below: this app needs the pointer.
-                        if self.scroller.lastViaApp, abs(moved) < 4, abs(dy) > 12, dy < 0 || pageEnd0 > view.maxY + abs(dy) {
-                            SmoothScroller.appScrollFails.insert(locator.pid)
-                            Log.write("highlight: this app ignores scrolls sent to it; gliding only with the pointer over the page")
+                        // You left part way: says nothing about the page.
+                        if self.scroller.leftEarly {
+                            Log.write("highlight: glide stopped — the pointer left the text being read")
+                            if self.sourceInFront, self.lastLocator === locator { self.marker.show(now) }
                             return
                         }
+                        // Moved much less than asked: the page hit its end.
                         if abs(moved) < abs(dy) * 0.6 { self.pageStuck = true; self.stuckEnd = self.glideEnd } else { self.stuckRetries = 0 }
                         // A big glide that did nothing: the page (or its measuring)
                         // is broken — stop auto-scrolls until you scroll yourself.
@@ -436,6 +431,8 @@ final class HUD {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.probing = false
+                    // The text went away under a glide: another chat took its place.
+                    if now == nil, t.glide, self.tracking?.glide == true, self.lastLocator === locator { self.scroller.leave() }
                     guard let now, var t = self.tracking, t.locator === locator else { return }
                     let moved = t.startY - now.midY
                     t.probes.append((moved, sentNow, Date()))
@@ -502,18 +499,7 @@ final class HUD {
     /// The page stopped part way through a glide (its end): stop sending steps
     /// and carry on reading.
     private func endGlideEarly(_ locator: WordLocator, moved: CGFloat) {
-        let viaApp = scroller.lastViaApp
         scroller.cancel()
-        if viaApp, abs(moved) < 4, !SmoothScroller.appScrollFails.contains(locator.pid) {
-            // Sent straight to the app and nothing moved: it needs the pointer.
-            // Not the page's end, so no "stuck" mark.
-            SmoothScroller.appScrollFails.insert(locator.pid)
-            Log.write("highlight: this app ignores scrolls sent to it; gliding only with the pointer over the page")
-            gliding = false
-            tracking = nil
-            findNext()
-            return
-        }
         Log.write("highlight: page stopped after \(Int(moved)) px — glide ended there")
         pageStuck = true
         stuckEnd = glideEnd
@@ -570,6 +556,9 @@ final class HUD {
             let nearEnd = view.flatMap { v in box.map { $0.maxY > v.midY } } ?? false
             let bottom = nearEnd ? view.flatMap { locator.pageBottom(below: $0) } : nil
             let end: CGFloat?? = nearEnd ? .some(bottom) : .none
+            // Asked last, so it's fresh; not at all with the pointer off the page.
+            let pointer = CGEvent(source: nil)?.location
+            let area = view.flatMap { v in pointer.flatMap { v.contains($0) ? locator.scrollArea(under: $0) : nil } }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.busy = false
@@ -587,7 +576,7 @@ final class HUD {
                             self.tracking = t
                         }
                         self.place(box)
-                        if let view { self.lastView = view; self.follow(box, in: view, textEnd: end) }
+                        if let view { self.lastView = view; self.follow(box, in: view, area: area, textEnd: end) }
                     } else { self.stats.missed += 1; self.missed() }
                     self.findNext()
                 }
@@ -1041,20 +1030,12 @@ final class SmoothScroller {
     static let tag: Int64 = 0x4541_5253  // "EARS"
     private var timer: Timer?
     private(set) var isBusy = false
-    /// How the last glide reached the page: true = sent straight to the app
-    /// (the pointer was elsewhere), false = at the pointer.
-    private(set) var lastViaApp = false
-    /// Apps that ignored scrolls sent straight to them: pointer-only there.
-    nonisolated(unsafe) static var appScrollFails: Set<pid_t> = []
+    /// The last glide stopped part way because you went elsewhere.
+    private(set) var leftEarly = false
 
-    /// Whether a glide can run now: the pointer is over the page, or the app
-    /// takes scrolls sent straight to it (so the pointer can be anywhere).
-    static func canScroll(pid: pid_t, view: CGRect) -> Bool {
-        pointerOver(pid: pid, view: view) || !appScrollFails.contains(pid)
-    }
-
-    static func pointerOver(pid: pid_t, view: CGRect) -> Bool {
-        guard let mouse = CGEvent(source: nil)?.location, view.insetBy(dx: 2, dy: 2).contains(mouse) else { return false }
+    /// Whether the pointer is in `area` with that app's window on top there.
+    static func pointerOver(pid: pid_t, area: CGRect) -> Bool {
+        guard let mouse = CGEvent(source: nil)?.location, area.insetBy(dx: 2, dy: 2).contains(mouse) else { return false }
         return windowOwner(at: mouse) == pid
     }
 
@@ -1064,21 +1045,21 @@ final class SmoothScroller {
         isBusy = false
     }
 
+    /// Stops the glide at its next step.
+    func leave() { if isBusy { leftEarly = true } }
+
     /// `dy` > 0 moves the content up (shows what's below). A gentle sine
     /// ease-in-out, stepped at 120 Hz. `step` gets each step's size and the
-    /// total so far, as it's sent. With the pointer over the page the steps
-    /// go to the pointer (like your own trackpad); otherwise they're sent
-    /// straight to the app at `anchor`, a spot in the text column, so the
-    /// pointer never has to be there and is never moved.
-    func scroll(by dy: CGFloat, pid: pid_t, view: CGRect, anchor: CGPoint, duration: Double, easing: String = "inOut",
+    /// total so far, as it's sent. Stops at once when the pointer leaves
+    /// `area`, or `here` (asked 20 times a second) says you went elsewhere.
+    func scroll(by dy: CGFloat, duration: Double, easing: String = "inOut", area: CGRect, while here: @escaping () -> Bool,
                 step: @escaping (CGFloat, CGFloat) -> Void, done: @escaping () -> Void) {
         timer?.invalidate()
         let start = Date()
         var sent: CGFloat = 0
+        var asked = start
         isBusy = true
-        let viaApp = !Self.pointerOver(pid: pid, view: view)
-        lastViaApp = viaApp
-        let window = viaApp ? Self.windowNumber(at: anchor, pid: pid) : nil
+        leftEarly = false
         let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] t in
             MainActor.assumeIsolated {
                 guard let self, self.timer === t else { t.invalidate(); return }
@@ -1088,25 +1069,26 @@ final class SmoothScroller {
                 case "steady": p                          // the same pace throughout
                 default: (1 - cos(.pi * p)) / 2           // starts and ends softly
                 }
+                if Date().timeIntervalSince(asked) > 0.05 {
+                    asked = Date()
+                    if !here() { self.leftEarly = true }
+                }
                 let goal = (dy * eased).rounded()
                 let delta = goal - sent
-                var ok = true
-                if delta != 0 {
-                    ok = viaApp ? Self.postToApp(-delta, pid: pid, at: anchor, window: window)
-                                : Self.post(-delta, pid: pid, view: view)
-                    if ok { sent = goal; step(delta, sent) }
+                if delta != 0, !self.leftEarly {
+                    if Self.post(-delta, area: area) { sent = goal; step(delta, sent) } else { self.leftEarly = true }
                 }
-                if p >= 1 || !ok { self.cancel(); done() }
+                if p >= 1 || self.leftEarly { self.cancel(); done() }
             }
         }
         RunLoop.main.add(t, forMode: .common)  // keeps gliding while menus or drags track
         timer = t
     }
 
-    /// One scroll step at the pointer, only while it's over the page.
+    /// One scroll step at the pointer, only while it's in `area`.
     @discardableResult
-    static func post(_ pixels: CGFloat, pid: pid_t, view: CGRect) -> Bool {
-        guard let mouse = CGEvent(source: nil)?.location, view.contains(mouse),
+    static func post(_ pixels: CGFloat, area: CGRect) -> Bool {
+        guard let mouse = CGEvent(source: nil)?.location, area.contains(mouse),
               let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                               wheel1: Int32(pixels), wheel2: 0, wheel3: 0) else { return false }
         e.location = mouse
@@ -1116,40 +1098,20 @@ final class SmoothScroller {
         return true
     }
 
-    /// One scroll step sent to the app itself, aimed at `point` in its window.
-    @discardableResult
-    static func postToApp(_ pixels: CGFloat, pid: pid_t, at point: CGPoint, window: Int?) -> Bool {
-        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                              wheel1: Int32(pixels), wheel2: 0, wheel3: 0) else { return false }
-        e.location = point
-        e.setIntegerValueField(.eventSourceUserData, value: tag)
-        e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-        if let window {
-            e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window))
-            e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window))
-        }
-        e.postToPid(pid)
-        return true
-    }
-
-    /// The app owning the frontmost ordinary window at `point` (top-left coordinates).
+    /// The app owning the frontmost window at `point` (top-left coordinates).
+    /// Other apps' floating windows count (picture in picture, small panels),
+    /// not their see-through layers over the whole screen, nor Earshot's own.
     static func windowOwner(at point: CGPoint) -> pid_t? {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        for w in list where (w[kCGWindowLayer as String] as? Int) == 0 {
+        let screen = CGDisplayBounds(CGMainDisplayID())
+        let me = ProcessInfo.processInfo.processIdentifier
+        for w in list {
+            guard let layer = w[kCGWindowLayer as String] as? Int, (0...8).contains(layer) else { continue }
             guard let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b),
                   r.contains(point) else { continue }
-            return w[kCGWindowOwnerPID as String] as? pid_t
-        }
-        return nil
-    }
-
-    /// The number of `pid`'s own window containing `point`, whatever is on top.
-    static func windowNumber(at point: CGPoint, pid: pid_t) -> Int? {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        for w in list where (w[kCGWindowLayer as String] as? Int) == 0 && (w[kCGWindowOwnerPID as String] as? pid_t) == pid {
-            guard let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b),
-                  r.contains(point) else { continue }
-            return w[kCGWindowNumber as String] as? Int
+            let owner = w[kCGWindowOwnerPID as String] as? pid_t
+            if layer > 0, owner == me || (r.width >= screen.width && r.height >= screen.height * 0.9) || (w[kCGWindowAlpha as String] as? Double) == 0 { continue }
+            return owner
         }
         return nil
     }

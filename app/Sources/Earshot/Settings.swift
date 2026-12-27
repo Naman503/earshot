@@ -57,8 +57,6 @@ final class Settings: ObservableObject {
     @Published var autoScrollEasing: String { didSet { save("autoScrollEasing", autoScrollEasing) } }
     /// Where the spoken line lands when the page brings it back into view (share of the window from the top).
     @Published var autoScrollReturn: Double { didSet { save("autoScrollReturn", autoScrollReturn) } }
-    /// With the pointer off the page (smooth glides can't run), still jump the page once the line leaves the window.
-    @Published var autoScrollJumpOffPointer: Bool { didSet { save("autoScrollJumpOffPointer", autoScrollJumpOffPointer) } }
     /// Say IDs, hashes, addresses, keys and long numbers briefly.
     @Published var shortenIDs: Bool { didSet { save("shortenIDs", shortenIDs) } }
     /// In ordinary sentences, say a long file path as just its file name.
@@ -227,7 +225,6 @@ final class Settings: ObservableObject {
         autoScrollLines = d.object(forKey: "autoScrollLines") as? Int ?? 4
         autoScrollEasing = d.string(forKey: "autoScrollEasing") ?? "inOut"
         autoScrollReturn = d.object(forKey: "autoScrollReturn") as? Double ?? 0.33
-        autoScrollJumpOffPointer = d.object(forKey: "autoScrollJumpOffPointer") as? Bool ?? true
         let style = d.string(forKey: "highlightStyle").flatMap(HighlightStyle.init) ?? .soft
         highlightStyle = style
         // Soft (the original look) used the accent colour; bold defaults to yellow.

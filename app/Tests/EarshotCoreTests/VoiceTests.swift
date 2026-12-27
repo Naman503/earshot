@@ -158,6 +158,27 @@ final class ReadingMapTests: XCTestCase {
         for s in [0, 5, 18] { XCTAssertNil(word(m, s, read[s], "topic\(s + 1)", in: page)) }
     }
 
+    /// Another chat about the same work shares phrases, but isn't the one being read.
+    func testAnotherChatIsntTaken() {
+        let read = (1...12).map { "In step \($0) the reader opens file\($0), checks the log for problem\($0), and then says that every test passed on run\($0)." }
+        let page = (1...40).map { "Reply \($0) covers invoices\($0) and customers\($0). I looked and every test passed on Friday\($0), so billing\($0) can go out." }
+            .joined(separator: "\n")
+        let m = ReadingMap(sentences: read, page: page)
+        XCTAssertEqual(m.found, 0)
+        for (s, text) in read.enumerated() {
+            for r in ReadingMap.tokens(text).map(\.range) { XCTAssertEqual(m.spot(sentence: s, range: r), .missing) }
+        }
+    }
+
+    /// Its own words, in order, but in scraps between others.
+    func testScrapsOfTheReadingArentIt() {
+        let read = (1...12).map(paragraph)
+        let words = read.joined(separator: " ").components(separatedBy: " ")
+        let page = stride(from: 0, to: words.count - 4, by: 6).map { "Reply about something else, " + words[$0..<$0 + 4].joined(separator: " ") + ", which another chat could say too." }
+            + (1...40).map { "Filler\($0) keeps\($0) going\($0)." }
+        XCTAssertEqual(ReadingMap(sentences: read + (1...12).map { "Later part\($0) has words\($0) of its\($0) own\($0) kind\($0) here\($0)." }, page: page.joined(separator: "\n")).found, 0)
+    }
+
     func testAStretchLeftOutOfTheReading() {
         let code = (1...80).map { "let value\($0) = compute(\($0))" }.joined(separator: "\n")
         let page = "Here is what I changed in the reader today.\n" + code + "\nAfter that every test passed on the first run."

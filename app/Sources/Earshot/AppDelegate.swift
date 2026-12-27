@@ -1339,14 +1339,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             case "--follow-own":
                 // A long page in Earshot's own window, read muted with the highlight:
-                // checks the page follows the voice with the pointer anywhere. Logs
-                // how far the page scrolled and where the spoken word sat.
+                // logs how far the page scrolled. It must stay still unless the pointer
+                // is over it. "under": it is; "away": then the window goes from
+                // under the pointer and comes back, and another chat takes the
+                // text's place for a while; "beside": the pointer is over a
+                // second pane, next to the one being read; "leave": the window goes mid-glide.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                    // Away from the pointer: the page must follow with the pointer elsewhere.
                     let m = NSEvent.mouseLocation, sf = NSScreen.main?.frame ?? .zero
                     let x = m.x < sf.midX ? sf.maxX - 740 : 40
-                    // "under": the window sits under the pointer instead (smooth glides).
-                    let rect = value == "under" ? NSRect(x: m.x - 350, y: m.y - 210, width: 700, height: 420)
+                    let rect = value == "beside" ? NSRect(x: m.x - 100, y: m.y - 120, width: 700, height: 240)
+                        : ["away", "leave"].contains(value) ? NSRect(x: m.x - 350, y: m.y - 120, width: 700, height: 240)
+                        : value == "under" ? NSRect(x: m.x - 350, y: m.y - 210, width: 700, height: 420)
                                                 : NSRect(x: x, y: m.y < sf.midY ? sf.maxY - 520 : 80, width: 700, height: 420)
                     let w = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
                     w.title = "Earshot follow test"
@@ -1362,6 +1365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         if value.hasPrefix("rebuild") {
                             web.evaluateJavaScript("document.body.innerHTML = '<main>' + document.body.innerHTML + '</main>'; 1")
                         }
+                        if value == "beside" { web.evaluateJavaScript(Self.twoPanes) { _, e in if let e { Log.write("follow-own: \(e)") } } }
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
                         let me = ProcessInfo.processInfo.processIdentifier
@@ -1377,6 +1381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 Log.write("follow-own: pointer over the page: \(NSMouseInRect(NSEvent.mouseLocation, w.frame, false))")
                                 self.reader.testMuted = true
                                 KeepInMemory.hold()
+                                self.audio.testVirtualOutput = true
                                 self.reader.read(g.text + "\n" + (g.after ?? ""), source: "muted test", quiet: true, locator: gl)
                                 if value == "speed" {  // speed changes and a pause: the marker must stay with the voice
                                     for (t, mode) in [(5.0, Reader.SpeedMode.boost), (8, .normal), (11, .slow), (15, .normal)] {
@@ -1384,9 +1389,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                     }
                                     for t in [18.0, 20] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { self.reader.togglePause() } }
                                 }
-                                for t in stride(from: 4.0, through: 24.0, by: 4.0) {
+                                if value == "leave" {
+                                    // The moment the first glide gets going, the window goes from under the pointer.
+                                    Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { t in
+                                        web.evaluateJavaScript("scrollY") { y, _ in
+                                            guard let y = y as? Double, y > 10, t.isValid else { return }
+                                            t.invalidate()
+                                            w.setFrameOrigin(NSPoint(x: x, y: w.frame.minY))
+                                            Log.write("follow-own: window gone at \(Int(y)) px")
+                                        }
+                                    }
+                                }
+                                if value == "away" {
+                                    let home = w.frame.origin
+                                    for (t, what) in [(3.0, "window gone"), (17, "window back"), (20, "other chat"), (23, "same chat")] {
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + t) {
+                                            Log.write("follow-own: \(what)")
+                                            switch what {
+                                            case "window gone": w.setFrameOrigin(NSPoint(x: x, y: home.y))
+                                            case "window back": w.setFrameOrigin(home)
+                                            case "other chat": web.evaluateJavaScript(Self.otherChat) { _, _ in }
+                                            default: web.evaluateJavaScript("document.body.innerHTML = window.kept; scrollTo(0, window.keptY); 1") { _, _ in }
+                                            }
+                                        }
+                                    }
+                                }
+                                for t in stride(from: 2.0, through: 24.0, by: 2.0) {
                                     DispatchQueue.main.asyncAfter(deadline: .now() + t) {
-                                        web.evaluateJavaScript("Math.round(window.scrollY)") { y, _ in
+                                        web.evaluateJavaScript("Math.round(window.scrollY) + ' / ' + [...document.querySelectorAll('.pane')].map(p => Math.round(p.scrollTop))") { y, _ in
                                             Log.write("follow-own: at \(Int(t)) s the page is scrolled \(y ?? "?") px")
                                         }
                                     }
@@ -1621,7 +1651,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 DispatchQueue.global().async {
                     var hit: AXUIElement?
                     for _ in 0..<4 where hit == nil {  // the page tree may take a moment to come back
-                        hit = self.grabber.findText(inApp: value.components(separatedBy: "|")[0], needle: value.components(separatedBy: "|")[1])
+                        let app = value.components(separatedBy: "|")[0], needle = value.components(separatedBy: "|")[1]
+                        if needle.hasPrefix("@") {  // "App|@x,y": the text at that point, if that app shows there
+                            let n = needle.dropFirst().components(separatedBy: ",").compactMap(Double.init)
+                            let at = CGPoint(x: n.first ?? 0, y: n.last ?? 0)
+                            let owner = DispatchQueue.main.sync { SmoothScroller.windowOwner(at: at) }
+                            let there = owner.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } == app
+                            if there, let owner { self.grabber.enableWebAccessibility(pid: owner); usleep(500_000); hit = self.grabber.elementForTest(at: at) }
+                        } else { hit = self.grabber.findText(inApp: app, needle: needle) }
                         if hit == nil { sleep(1) }
                     }
                     guard let el = hit,
@@ -1655,6 +1692,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     Log.write("follow-test: \(back) times back up the page")
                     Log.write("follow-test: visible \(loc.visibleArea().map { "\($0)" } ?? "unknown"), text below ends at \(loc.visibleArea().flatMap { loc.pageBottom(below: $0) }.map { "\(Int($0))" } ?? "none"); \(loc.debugView)")
                     Log.write("follow-test: \(found) found, \(missed) missed, at most \(longest) in a row")
+                    if let v = loc.visibleArea() {  // where the pointer would let it scroll: a map of the window
+                        for row in stride(from: 0.1, through: 0.95, by: 0.17) {
+                            let marks = stride(from: 0.02, through: 0.99, by: 0.08).map { col -> String in
+                                loc.scrollArea(under: CGPoint(x: v.minX + v.width * col, y: v.minY + v.height * row)) == nil ? "." : "#"
+                            }
+                            Log.write("follow-test: scrolls at \(marks.joined())")
+                        }
+                        Log.write("follow-test: scroll area \(loc.scrollArea(under: CGPoint(x: v.midX, y: v.midY)).map { "\($0)" } ?? "none at the middle")")
+                    }
                 }
             case "--scroll-test":
                 // "App|needle": glides that app's page 150 px up and back with
@@ -1667,9 +1713,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     var pid: pid_t = 0
                     AXUIElementGetPid(el, &pid)
                     let view = CGRect(x: 0, y: 0, width: 20000, height: 20000)  // the window check still applies
-                    let ok = DispatchQueue.main.sync { SmoothScroller.canScroll(pid: pid, view: view) }
+                    let ok = DispatchQueue.main.sync { SmoothScroller.pointerOver(pid: pid, area: view) }
                     func glide(_ dy: CGFloat) {
-                        for _ in 0..<10 { DispatchQueue.main.sync { _ = SmoothScroller.post(-dy / 10, pid: pid, view: view) }; usleep(16_000) }
+                        for _ in 0..<10 { DispatchQueue.main.sync { _ = SmoothScroller.post(-dy / 10, area: view) }; usleep(16_000) }
                         usleep(300_000)
                     }
                     glide(-150)
@@ -2098,6 +2144,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }, onInterrupt: nil)
         }
     }
+
+    /// The page's text in a pane on the right, with a second scrolling pane on the left.
+    private static let twoPanes = """
+        (() => { const html = document.body.innerHTML, pane = 'position:fixed;top:0;bottom:0;overflow-y:scroll;';
+          document.body.innerHTML = `<div class="pane" style="${pane}left:0;width:200px">` + '<p>Another chat in the list</p>'.repeat(80)
+            + `</div><div class="pane" style="${pane}left:210px;right:0">` + html + '</div>';
+          return 1; })()
+        """
+
+    /// Another chat in the same place, which shares some words with the one being read.
+    private static let otherChat = """
+        (() => { window.kept = document.body.innerHTML; window.keptY = scrollY;
+          const words = document.body.innerText.split(/\\s+/).slice(0, 400);
+          document.body.innerHTML = Array.from({length: 60}, (_, i) =>
+            '<p>Reply ' + i + ' about something else, ' + words.slice(i * 6, i * 6 + 4).join(' ') + ', which another chat could say too.</p>').join('');
+          scrollTo(0, 300); return 1; })()
+        """
 
     /// Throws the page's text away and builds it again every 4 seconds, as chat
     /// apps do when their message list redraws. `blank`: seconds without text in between.

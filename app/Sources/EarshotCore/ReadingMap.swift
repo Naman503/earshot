@@ -38,6 +38,7 @@ public struct ReadingMap {
         let from = start.map { s in page.firstIndex { NSMaxRange($0.range) > s } ?? page.count }
         anchor(said, from: from)
         fill(said, from: from)
+        dropStrays()
     }
 
     /// The share of the reading's words found on the page.
@@ -148,6 +149,23 @@ public struct ReadingMap {
         }
         walk(said, from: first, to: -1, step: -1)
         walk(said, from: last, to: said.count, step: 1)
+    }
+
+    /// Any two chats share phrases ("I'll check the log"): on another chat up to
+    /// a sixth of a reading was "found", and that chat was highlighted and
+    /// scrolled. With most of the reading missing, words count only where at
+    /// least half of those around them are there too, and just as close
+    /// together (a chat that keeps only part of its messages on the page has
+    /// whole paragraphs, not scraps).
+    private mutating func dropStrays() {
+        guard found < 0.45 else { return }
+        let all = at
+        for i in all.indices where all[i] >= 0 {
+            let around = max(0, i - Self.reach)..<min(all.count, i + Self.reach + 1)
+            let together = around.count { all[$0] >= 0 && abs((all[$0] - all[i]) - ($0 - i)) <= Self.reach / 2 }
+            // At the reading's ends there are fewer around: one phrase isn't enough there either.
+            if together < max((around.count + 1) / 2, min(10, all.count / 2)) { at[i] = -1 }
+        }
     }
 
     /// Goes on word by word from one that's found, allowing for a few that

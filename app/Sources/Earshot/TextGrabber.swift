@@ -51,9 +51,9 @@ protocol WordLocator: AnyObject, Sendable {
     /// The bottom of the lowest text on the whole page that lies below the
     /// visible area (nil when nothing is below: the page's end is in view).
     func pageBottom(below view: CGRect) -> CGFloat?
-    /// Scrolls the page so the last word found stays comfortably in view.
-    /// Returns true when it scrolled.
-    func scrollToKeepVisible() -> Bool
+    /// The area that scrolls the text being read, if `point` is over it: not
+    /// over a sidebar, another pane, the message box or another window.
+    func scrollArea(under point: CGPoint) -> CGRect?
     /// Whether word boxes stay correct while the page scrolls (OCR boxes don't).
     var tracksScrolling: Bool { get }
     /// About 80 characters of the page's text starting at the word under `point`
@@ -1865,6 +1865,54 @@ extension TextGrabber {
         return scroller
     }
 
+    /// The visible frame of the box that scrolls `content`, if a scroll at
+    /// `point` would move that same box. `column`: the text's own, for pages
+    /// that don't say what scrolls it.
+    func scrollArea(of content: AXUIElement, under point: CGPoint, pid: pid_t, column: () -> CGRect) -> CGRect? {
+        /// A box that clips what's in it, as `scroller(of:)` tells them.
+        func clips(_ f: CGRect?, _ inside: CGFloat) -> Bool { f.map { $0.height >= 120 && $0.height < inside - 40 } ?? false }
+
+        // Every box that moves the text: a code block's own, the chat, the page.
+        var boxes: [AXUIElement] = []
+        var top = content
+        var tallest: CGFloat = 0
+        var cur: AXUIElement? = content
+        for _ in 0..<40 {
+            guard let c = cur else { break }
+            let f = frame(c)
+            if clips(f, tallest) { boxes.append(c); tallest = f?.height ?? 0 } else { tallest = max(tallest, f?.height ?? 0) }
+            if role(c) == "AXWebArea" { top = c; break }
+            cur = attrElement(c, kAXParentAttribute)
+        }
+        let known = !boxes.isEmpty
+        // None known: the page itself, or a native text view. Only then: Claude's
+        // sidebar doesn't look like a scroller, and would pass as "the page".
+        if !known { boxes = [top] }
+
+        // Out from what's under the pointer: the first box that scrolls has to be one of them.
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(pid), Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        tallest = 0
+        for _ in 0..<60 {
+            guard let e = hit else { return nil }
+            if boxes.contains(where: { CFEqual($0, e) }) { break }
+            let f = frame(e)
+            if clips(f, tallest) { return nil }  // a sidebar's, another pane's, a list's own
+            tallest = max(tallest, f?.height ?? 0)
+            hit = attrElement(e, kAXParentAttribute)
+        }
+        guard let holder = hit, boxes.contains(where: { CFEqual($0, holder) }), var area = visibleFrame(of: holder) else { return nil }
+        // A page that isn't taller than its window doesn't scroll itself: some
+        // pane in it does, and Safari doesn't say which. Only the text's own
+        // column then, never the pane next to it.
+        if !known, let whole = frame(holder), whole.height < area.height + 40 {
+            let c = column()
+            guard !c.isNull else { return nil }
+            area = CGRect(x: c.minX - 24, y: area.minY, width: c.width + 48, height: area.height).intersection(area)
+        }
+        return area.contains(point) ? area : nil
+    }
+
     private func uncoveredBottom(of view: CGRect, pid: pid_t, content: AXUIElement, scroller box: AXUIElement, frame sf: CGRect) -> CGFloat? {
         let app = AXUIElementCreateApplication(pid)
         let column = frame(content) ?? sf
@@ -1935,11 +1983,6 @@ extension TextGrabber {
             cur = attr(c, kAXParentAttribute).map { $0 as! AXUIElement }
         }
         return out
-    }
-
-    /// The app's own "scroll this into view" (as screen readers use it).
-    func scrollIntoView(_ el: AXUIElement) -> Bool {
-        AXUIElementPerformAction(el, "AXScrollToVisible" as CFString) == .success
     }
 
     /// The part of `el` that's visible: its frame within its window's.
@@ -2084,10 +2127,6 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
         self.areas = areas
     }
 
-    /// Near the bottom (or above the top) of the visible area: ask the app to
-    /// bring a line further on into view (it scrolls just enough to show it), so
-    /// the spoken word lands about a third of the way down. Uses the app's own
-    /// "scroll into view", which handles nested scroll areas like Claude's docs.
     func visibleArea() -> CGRect? {
         guard let v = viewport() else { return nil }
         coverLock.lock()
@@ -2184,24 +2223,23 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
         "visible area \(viewport().map { "\($0)" } ?? "unknown")\(cover.map { ", shown down to y \(Int($0.bottom))" } ?? ""), last word \(lastRange.flatMap { box(for: $0) }.map { "\($0)" } ?? "none")"
     }
 
-    func scrollToKeepVisible() -> Bool {
-        guard loaded, let range = lastRange, let box = box(for: range), let view = visibleArea(), view.height > 80,
-              let i = runs.firstIndex(where: { NSMaxRange(range) > $0.start && range.location < $0.start + $0.length }) else { return false }
-        let h = view.height
-        if box.maxY > view.minY + h * 0.8 || box.minY > view.maxY {
-            // Going down: the first piece of text about 60% of a screen below the word.
-            for run in runs[i...].prefix(400) {
-                guard let f = grabber.elementFrame(run.element) else { continue }
-                if f.minY >= box.minY + h * 0.6 { return grabber.scrollIntoView(run.element) }
-            }
-            return runs.last.map { grabber.scrollIntoView($0.element) } ?? false
+    func scrollArea(under point: CGPoint) -> CGRect? {
+        guard loaded, let range = lastRange,
+              let at = runs.firstIndex(where: { NSMaxRange(range) > $0.start && range.location < $0.start + $0.length }) else { return nil }
+        let run = runs[at]
+        // Asked for every word: a pointer at rest gets the same answer for a moment.
+        if let c = areaCache, c.point == point, CFEqual(c.element, run.element), Date().timeIntervalSince(c.at) < 0.5 { return c.area }
+        let area = grabber.scrollArea(of: run.element, under: point, pid: pid) { [self] in
+            // The column: how wide the texts above and below this one run.
+            guard let own = grabber.elementFrame(run.element) else { return .null }
+            return runs[max(0, at - 12)..<min(runs.count, at + 13)].compactMap { grabber.elementFrame($0.element) }
+                .filter { $0.minX < own.maxX && $0.maxX > own.minX }
+                .reduce(own) { $0.union($1) }
         }
-        if box.maxY < view.minY + h * 0.1 {
-            // Above the visible area: bring the word itself into view.
-            return grabber.scrollIntoView(runs[i].element)
-        }
-        return false
+        areaCache = (point, run.element, area, Date())
+        return area
     }
+    private var areaCache: (point: CGPoint, element: AXUIElement, area: CGRect?, at: Date)?
 
     /// Set from the main thread, taken by the next lookup on the finder's queue.
     private let jump = OSAllocatedUnfairLock(initialState: false)
@@ -2325,8 +2363,17 @@ final class TextRunLocator: WordLocator, @unchecked Sendable {
         // A page that stays the same is asked ever less often.
         let waited = Date().timeIntervalSince(loadedAt)
         let calm = min(Self.sameWait, Self.calmWait * Double(1 << min(sameReads, 2)))
-        guard waited >= max(emptyReads < Self.quickReads ? Self.quickWait : calm, readTook * 4) else { return nil }
+        guard waited >= max(emptyReads < Self.quickReads ? Self.quickWait : 1, readTook * 4) else { return nil }
+        // Sooner once it says something else: you're back from another chat.
+        guard emptyReads < Self.quickReads || waited >= calm || changed else { return nil }
         return readPage(for: place) ? mapped(place) : nil
+    }
+
+    /// The page isn't the one last read any more, judged by a text in its middle.
+    private var changed: Bool {
+        guard !runs.isEmpty else { return false }
+        let run = runs[runs.count / 2]
+        return grabber.elementText(run.element) != text.substring(with: NSRange(location: run.start, length: run.length))
     }
 
     /// The word's box, if the page still says there what it said when it was read.
@@ -2414,8 +2461,7 @@ extension TextGrabber {
     /// (auto-read: the message it picked).
     /// `column`: the chat's own panel. The page also holds a sidebar and side
     /// panes; a glide scrolls whatever is under the pointer, so the visible
-    /// area is narrowed to the chat's column. With the pointer elsewhere, the
-    /// app's own "scroll into view" is used instead, which moves the chat.
+    /// area is narrowed to the chat's column.
     func elementsLocator(web: AXUIElement, roots: [AXUIElement], column: AXUIElement? = nil) -> WordLocator {
         var pid: pid_t = 0
         AXUIElementGetPid(web, &pid)
@@ -2699,7 +2745,7 @@ final class OCRLocator: WordLocator, @unchecked Sendable {
     func remeasure() -> CGRect? { lastBox }
     func visibleArea() -> CGRect? { nil }
     func pageBottom(below view: CGRect) -> CGFloat? { nil }
-    func scrollToKeepVisible() -> Bool { false }
+    func scrollArea(under point: CGPoint) -> CGRect? { nil }
     var tracksScrolling: Bool { false }
     var debugView: String { "OCR boxes: \(words.count) words, cursor \(cursor)" }
 

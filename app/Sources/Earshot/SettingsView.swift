@@ -1042,7 +1042,6 @@ private struct HighlightTab: View {
                         Text("Quick start, slow stop").tag("out")
                         Text("Steady").tag("steady")
                     }
-                    Toggle("Jump the page if it can't glide", isOn: $settings.autoScrollJumpOffPointer)
                 }
                 .disabled(!settings.autoScroll)
                 Picker("After you scroll yourself, wait", selection: $settings.autoScrollPause) {
@@ -1052,7 +1051,7 @@ private struct HighlightTab: View {
             } header: {
                 Text("Follow along")
             } footer: {
-                Text("“Keep the spoken line in place” works like a teleprompter: the page holds still while a few lines are read, then eases them up together so the spoken line is back at the same height. The pointer can be anywhere. Scroll or page yourself and it leaves the page alone; once you stop for the time above, it glides back to the spoken line.")
+                Text("“Keep the spoken line in place” works like a teleprompter: the page holds still while a few lines are read, then eases them up together so the spoken line is back at the same height. It scrolls only while the pointer is over the text being read: move it to a sidebar, another chat or another app and the page stays still, and it catches up when you come back. Scroll or page yourself and it leaves the page alone; once you stop for the time above, it glides back to the spoken line.")
                     .font(.caption)
             }
             .disabled(!settings.highlightWords)
