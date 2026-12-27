@@ -13,9 +13,10 @@ public struct VoicePace {
 
     public init() {}
 
-    /// Earbuds swallow what comes right after their stream opens: the first
-    /// word waits until they've had this long.
-    public static let earbudsWake: TimeInterval = 0.7
+    /// Earbuds may garble what comes right after their stream opens: the first
+    /// word waits until they've had this long. By ear on OnePlus Buds 4 (28 Dec
+    /// 2026, 12 tries): even 0.1 s kept the first word whole. The rest is margin.
+    public static let earbudsWake: TimeInterval = 0.3
     /// Soft first sounds (s, f, h) begin this much before a word is loud enough to count.
     static let softStart: TimeInterval = 0.03
 

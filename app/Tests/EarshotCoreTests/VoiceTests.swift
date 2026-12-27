@@ -84,18 +84,18 @@ final class VoicePaceTests: XCTestCase {
 
     func testTheFirstWordWaitsForTheEarbudsAndNoLonger() {
         // Just opened: the piece's own quiet start counts towards the wait.
-        XCTAssertEqual(VoicePace.quietFirst(open: 0, lead: 0), 0.7, accuracy: 0.001)
-        XCTAssertEqual(VoicePace.quietFirst(open: 0, lead: 0.1), 0.63, accuracy: 0.001)
-        XCTAssertEqual(VoicePace.quietFirst(open: 0.4, lead: 0.1), 0.23, accuracy: 0.001)
+        XCTAssertEqual(VoicePace.quietFirst(open: 0, lead: 0), 0.3, accuracy: 0.001)
+        XCTAssertEqual(VoicePace.quietFirst(open: 0, lead: 0.1), 0.23, accuracy: 0.001)
+        XCTAssertEqual(VoicePace.quietFirst(open: 0.1, lead: 0.1), 0.13, accuracy: 0.001)
         // Long open: a breath of a tenth at most, never less than nothing.
         XCTAssertEqual(VoicePace.quietFirst(open: 60, lead: 0.1), 0.03, accuracy: 0.001)
         XCTAssertEqual(VoicePace.quietFirst(open: 60, lead: 0), 0.1, accuracy: 0.001)
         XCTAssertEqual(VoicePace.quietFirst(open: 60, lead: 0.5), 0)
         // Played faster, the same wait takes more of it.
-        XCTAssertEqual(VoicePace.quietFirst(open: 0, lead: 0.1, rate: 1.5), 0.98, accuracy: 0.001)
+        XCTAssertEqual(VoicePace.quietFirst(open: 0, lead: 0.1, rate: 1.5), 0.38, accuracy: 0.001)
         // The soft start of a word is never early.
         for open in stride(from: 0.0, to: 1, by: 0.1) {
-            XCTAssertGreaterThanOrEqual(open + VoicePace.quietFirst(open: open, lead: 0.1) + 0.1 - 0.03, 0.7 - 0.001)
+            XCTAssertGreaterThanOrEqual(open + VoicePace.quietFirst(open: open, lead: 0.1) + 0.1 - 0.03, VoicePace.earbudsWake - 0.001)
         }
     }
 
