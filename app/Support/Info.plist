@@ -29,6 +29,6 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Earshot plays this Mac's microphone on your phone while you have Listen switched on there.</string>
+	<string>Earshot listens while you have a voice conversation with Claude switched on, and plays this Mac's microphone on your phone while you have Listen switched on there.</string>
 </dict>
 </plist>

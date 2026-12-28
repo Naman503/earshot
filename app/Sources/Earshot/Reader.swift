@@ -294,6 +294,11 @@ final class Reader: ObservableObject {
     @discardableResult
     func read(_ raw: String, source: String, quiet: Bool = false, carryOn: Bool = true, locator: WordLocator? = nil,
               onFinish: (() -> Void)? = nil, onInterrupt: (() -> Void)? = nil) -> Bool {
+        if talking {
+            Log.write("read: in a voice conversation, not reading (\(source))")
+            if !quiet { flash("End the voice conversation first") }
+            return false
+        }
         // A Phonon voice leaves Kokoro asleep; if this text has Hindi in it,
         // wake Kokoro now so it's ready by the time that line comes up.
         if VoiceCatalog.isPhonon(testVoice ?? settings.voice),
@@ -474,6 +479,7 @@ final class Reader: ObservableObject {
 
     @discardableResult
     private func start(_ parts: [String], at startIndex: Int, quiet: Bool, onFinish: (() -> Void)?) -> Bool {
+        guard !talking else { return false }
         stop(resumeMedia: false)
         guard let device = audio.target(settings: settings) else {
             if !quiet {
@@ -571,7 +577,7 @@ final class Reader: ObservableObject {
     /// output now, while the text is still being found. Let go again soon if
     /// nothing plays.
     func prepareOutput() {
-        guard state == .idle, !testMuted, let device = audio.target(settings: settings),
+        guard state == .idle, !talking, !testMuted, let device = audio.target(settings: settings),
               device.id != audio.currentDevice || !audio.engine.isRunning else { return }
         // Off the main thread: the grab's result and the voice request must not
         // wait behind the earbuds waking up.
@@ -579,10 +585,37 @@ final class Reader: ObservableObject {
         scheduleAudioRelease(after: 8)
     }
 
+    /// A voice conversation has the voice and the output (see `TalkMode`): nothing is read.
+    private(set) var talking = false
+
+    /// Stops reading and hands over the output, with other audio turned down or paused for the whole conversation.
+    func beginTalk() {
+        stop(resumeMedia: false)
+        releaseWork?.cancel()
+        talking = true
+        guard !testMuted else { return }
+        switch settings.mediaPolicy {
+        case .duck:
+            ducker.duck(to: settings.duckLevel) { [weak self] outcome in
+                if let self, outcome == .unavailable, self.talking, !self.media.hasPaused { self.media.pauseOthers() }
+            }
+        case .pauseAndResume: if !media.hasPaused { media.pauseOthers() }
+        case .keepPlaying: break
+        }
+    }
+
+    func endTalk(resumeMedia: Bool) {
+        guard talking else { return }
+        talking = false
+        if resumeMedia { restoreOthers() } else { ducker.release() }
+        scheduleAudioRelease(after: 1)
+    }
+
     /// Where the word being heard now sits in the phone link's stream (set per word).
     private(set) var phoneWordPos: Int64 = 0
 
     func stop(resumeMedia: Bool = true, flushPhone: Bool = true) {
+        guard !talking else { return }  // nothing is being read, and the player isn't ours
         if isActive, !chunks.isEmpty {
             Log.write("read: ended at sentence \(min(index + 1, chunks.count)) of \(chunks.count)\(index >= chunks.count ? " (finished)" : " (stopped)")")
             insights?.end(index: index, speed: speed)
@@ -680,7 +713,7 @@ final class Reader: ObservableObject {
 
     /// The voice for one chunk: Devanagari text gets the Hindi voice, if chosen.
     /// Phonon speaks only English, so Hindi always goes to a Kokoro Hindi voice then.
-    private func voice(for text: String) -> String {
+    func voice(for text: String) -> String {
         let main = testVoice ?? settings.voice
         guard Self.mostlyDevanagari(text) else { return main }
         if !settings.hindiVoice.isEmpty { return settings.hindiVoice }
@@ -898,6 +931,7 @@ final class Reader: ObservableObject {
     /// `ramp`); with Kokoro, upcoming sentences are regenerated at the new
     /// speed by `speedChanged` for full clarity.
     func applyAudioSettings() {
+        guard !talking else { return }  // `TalkVoice` sets its own
         // Kokoro audio is always made at the speed it plays at (speed changes
         // re-voice it), so it never goes through the time-stretch; only the
         // Apple voice, made at one speed, is sped up by the player.
@@ -1421,7 +1455,7 @@ final class Reader: ObservableObject {
     private var releaseWork: DispatchWorkItem?
     private func scheduleAudioRelease(after seconds: Double) {
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.state == .idle || self.state == .paused else { return }
+            guard let self, !self.talking, self.state == .idle || self.state == .paused else { return }
             if self.audio.shutdown() { Log.write("audio: released the output device (nothing playing)") }
         }
         releaseWork = work
@@ -1436,7 +1470,7 @@ final class Reader: ObservableObject {
     func clearNotice() { notice = nil }
 
     /// Resumes media paused for a chain of readings (announcement → answer → body).
-    func resumeMedia() { restoreOthers() }
+    func resumeMedia() { if !talking { restoreOthers() } }
 
     /// Ducks (or, if that isn't possible, pauses) other audio per the media
     /// setting — only when something else is actually playing. `then` gets true

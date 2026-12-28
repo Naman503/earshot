@@ -10,5 +10,6 @@ macOS menu-bar read-aloud app: Swift package in `app/`, voice engine in `engine/
   - `--finder-test` highlight finder and tables, `--ramp-test[=full|=changes]` gradual speed, `--one-line-test` earbuds that open slowly.
   - `--settings-shot=<page>|<file.png>` and `--menu-shot=<file.png>` draw the screens off screen.
   - `--margin-test=Claude` taps beside the text (reads nothing aloud), `--duck-test=3` other audio that is slow to turn down (`=0` sets it up for real, at full volume).
+  - `--talk-test=say:a.wav|until:speaking|say:b.wav|until:listening|wait:2|end` a whole voice conversation, muted, with 16 kHz mono files for the microphone and the real Claude (uses the plan); `do:summarize` performs any action, `speakers` as a step makes it listen only between sentences. `--talk-shot=<folder>` draws its pill.
   - `--media-keys-test` presses real media keys: only when Earshot is the "now playing" app, or they reach another one.
 - **Installing:** only while nothing is being read. Sign with the usual certificate (`SIGN_IDENTITY`), or macOS drops the permissions.

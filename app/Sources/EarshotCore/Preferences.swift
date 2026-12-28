@@ -12,6 +12,7 @@ public enum ReadAction: String, CaseIterable, Codable, Sendable, Identifiable {
     case autoReadOnOff
     case readLatestReply, whatsNeeded, playQueue
     case slowMode
+    case talk
     case none
 
     public var id: String { rawValue }
@@ -49,6 +50,7 @@ public enum ReadAction: String, CaseIterable, Codable, Sendable, Identifiable {
         case .readLatestReply: "Read the latest reply in this chat"
         case .whatsNeeded: "What's needed from me? (just the question or decision)"
         case .playQueue: "Play the listening queue (again: skip to the next)"
+        case .talk: "Talk with Claude (start / end the voice conversation)"
         case .none: "Nothing"
         }
     }

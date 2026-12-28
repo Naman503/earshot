@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private(set) var listeningQueue: ListeningQueue!
     private(set) var insights: InsightsStore!
     private var lastCue: [String: Date] = [:]
+    private(set) var talk: TalkMode!
     private var testWatcher: PageWatcher?
     private var holdKeys: HoldKeys!
     private var hud: HUD!
@@ -60,6 +61,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         insights = InsightsStore(saving: !Self.isSecondCopy)
         reader.insights = insights
         hud = HUD(reader: reader, settings: settings)
+        talk = TalkMode(reader: reader, audio: audio, kokoro: kokoro, settings: settings)
+        talk.onChange = { [weak self] in
+            guard let self else { return }
+            self.showWhatsOn(self.reader.state)
+        }
         announcer = Announcer(settings: settings, reader: reader)
         notifications.onBanner = { [weak self] in self?.announcer.handle($0) }
         pageWatcher = PageWatcher(settings: settings, reader: reader, grabber: grabber)
@@ -96,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if self.reader.isActive { self.lastReading = Date(); return }
+                if self.reader.isActive || self.talk.isOn { self.lastReading = Date(); return }
                 guard self.settings.sleepVoiceWhenIdle, self.kokoro.status == .ready,
                       Date().timeIntervalSince(self.lastReading) > Double(self.settings.sleepVoiceAfterMinutes) * 60 else { return }
                 self.kokoro.sleep()
@@ -122,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !Self.isSecondCopy {
             CallWatch.shared.start()
             CallWatch.shared.onEnd.append { [weak self] in self?.callEnded() }
+            CallWatch.shared.onStart.append { [weak self] in self?.talk.end("A call started", call: true) }
         }
         reader.onNoOutput = { [weak self] retry in
             guard let self, !Self.isSecondCopy || self.debugSpeakerTest else { return }
@@ -247,9 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reader.onFollow = { [weak self] locator, sentence in self?.hud.prepare(locator, sentence: sentence) }
         reader.onStateChange = { [weak self] state in
             guard let self else { return }
-            self.hotKeys.setEscapeActive(state != .idle && self.settings.escapeStops)
-            self.statusItem.button?.image = NSImage(systemSymbolName: state == .idle ? "headphones" : "waveform",
-                                                    accessibilityDescription: "Earshot")
+            self.showWhatsOn(state)
         }
         settings.$volume.sink { [weak self] _ in
             DispatchQueue.main.async { self?.reader.applyAudioSettings() }
@@ -302,6 +307,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         handleDebugArguments()
         #endif
         if !AXIsProcessTrusted() { openSettings(tab: .general) }
+    }
+
+    /// The menu bar shows a microphone for as long as a conversation listens. Esc stops
+    /// what's being read, or Claude's reply.
+    private func showWhatsOn(_ state: Reader.State) {
+        statusItem.button?.image = NSImage(systemSymbolName: talk.isOn ? "mic.fill" : state == .idle ? "headphones" : "waveform",
+                                           accessibilityDescription: "Earshot")
+        hotKeys.setEscapeActive((state != .idle || talk.isOn && talk.canHush) && settings.escapeStops)
     }
 
     private var mediaKeys: MediaKeys?
@@ -377,6 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func phoneLinkChanged() {
         let link = PhoneLink.shared
         let only = link.phoneOnly
+        if only { talk.end("Talking works on the Mac, not over the phone") }
         audio.setMacMuted(only)
         silenceRelease?.cancel()
         silenceRelease = nil
@@ -411,6 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ note: Notification) {
         FastMode.set(nil)
+        talk.quit()
         MacSilencer.release()
         PhoneMode.teardown()
         reader.stop()
@@ -442,7 +457,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let sel = grabber.selection() { start(sel) } else { reader.flash("Nothing selected") }
         case .pauseResume: reader.togglePause()
         case .stop:
-            if !announcer.dismissPending() { reader.stop() }
+            if talk.isOn, !reader.isActive { talk.hush() } else if !announcer.dismissPending() { reader.stop() }
         case .dictate: break  // removed
         case .boost:
             boostPressedAt = Date()
@@ -450,7 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .slowMode:
             reader.setSpeedMode(reader.speedMode == .slow ? .normal : .slow)
         case .readNotification: announcer.readLatestOrAnswer()
-        case .summarize: summarize()
+        case .summarize: if talk.isOn { reader.flash("End the voice conversation first") } else { summarize() }
         case .autoReadToggle: pageWatcher.togglePin()
         case .autoReadOnOff: pageWatcher.toggleEnabled()
         case .readLatestReply: readLatestReply()
@@ -470,6 +485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .previousSentence: reader.skip(-1)
         case .faster: reader.changeSpeed(by: 0.1)
         case .slower: reader.changeSpeed(by: -0.1)
+        case .talk: talk.toggle()
         case .none: break
         }
     }
@@ -694,6 +710,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(line)
         }
         menu.addItem(.separator())
+        add(menu, talk.isOn ? "End the voice conversation" : "Talk with Claude", .talk)
         add(menu, "Read under the pointer", .smartRead)
         add(menu, "Read the clipboard", .clipboard)
         add(menu, "Summarize this page", .summarize)
@@ -1641,6 +1658,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         Log.write("whats-needed-test: \(chat.final.count) chars, from the \(source) in \(Int(Date().timeIntervalSince(started) * 1000)) ms: “\(ask?.spoken ?? "nothing")”")
                     }
                 }
+            case "--talk-test":
+                // A whole conversation with sound files for the microphone, muted, with the real
+                // Claude: "say:a.wav|until:speaking|say:b.wav|until:listening|wait:2|end".
+                audio.testVirtualOutput = true
+                waitForEngine { self.talk.runTest(value) }
+            case "--talk-shot":
+                talk.saveShots(to: URL(fileURLWithPath: value))
+                exit(0)
             case "--one-line-test":
                 // Muted: one short line on a closed output. The voice is often
                 // ready before the earbuds are open; the line must still play.

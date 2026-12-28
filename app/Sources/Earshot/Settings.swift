@@ -188,6 +188,7 @@ final class Settings: ObservableObject {
             .readLatestReply: KeyCombo(keyCode: UInt32(kVK_ANSI_E), modifiers: ctrlOpt),
             .playQueue: KeyCombo(keyCode: UInt32(kVK_ANSI_Q), modifiers: ctrlOpt),
             .whatsNeeded: KeyCombo(keyCode: UInt32(kVK_ANSI_D), modifiers: ctrlOpt),
+            .talk: KeyCombo(keyCode: UInt32(kVK_ANSI_T), modifiers: ctrlOpt),
         ]
     }()
 

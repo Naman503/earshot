@@ -47,7 +47,7 @@ Most of a day at a computer is reading — articles, replies, documentation, lon
 - **No follow-along.** You can't glance back at the page and find the sentence being spoken.
 - **It will happily blast your open-plan office.** There's no "headphones only".
 
-Earshot is one app for all of it: point at any paragraph, tap the trackpad, and listen — with the spoken word highlighted on the page, the page scrolling itself like a teleprompter, and speech that stays clear at 2–3×. Everything runs on your Mac; no text or audio ever leaves it.
+Earshot is one app for all of it: point at any paragraph, tap the trackpad, and listen — with the spoken word highlighted on the page, the page scrolling itself like a teleprompter, and speech that stays clear at 2–3×. Reading runs entirely on your Mac; no text or audio leaves it.
 
 ## ✨ Highlights
 
@@ -61,6 +61,7 @@ Earshot is one app for all of it: point at any paragraph, tap the trackpad, and 
 | **Media aware** | Other audio (videos, Spotify) ducks while Earshot speaks and fades back after — or pauses outright, your choice. |
 | **Silent in meetings** | While another app uses the microphone, nothing plays on its own: no notifications, no ready cards or cues, and the call's audio is never touched. A tap asks first (“Read anyway”, that tap only); replies that finished during the call get one quiet card after it. |
 | **Summaries of Claude replies** | Tap a long Claude reply and a Summarize pill shows at the top right of the window. Claude Haiku writes a short spoken summary through the `claude` command on your Mac (your own plan, about 1,500 tokens each); every number, version and file name in it is checked against the reply, and anything that doesn't match means the whole reply is read instead. Read all goes back to the full reply. Switch it off in Settings. |
+| **Talk with Claude** | Press ⌃⌥T and just talk: your words are written down on the Mac, Claude answers in a sentence or two in Earshot's voice, about two seconds after you stop. Talk over it to interrupt; say “stop” for quiet and “hang up” to end. Needs macOS 26 and the `claude` command, signed in with your own plan. It can only talk: no files, no commands. |
 | **Summaries** | A 3–5 sentence spoken gist of any page or selection from Apple's on-device model, then "Read the whole page?". |
 | **Auto-read** | New text on chosen sites or apps — a chat reply, a search answer — is read once it stops changing. Your own typing is never read. |
 | **Insights** | How long you listened today, this week and overall; words heard and how long reading them yourself would take; your listening pace; when in the day you listen; which apps it comes from; streaks; and how long the listening queue would take. Kept on your Mac only — counts, never the text. |
@@ -102,6 +103,7 @@ open /Applications/Earshot.app
 | **Accessibility** | Reading text under the pointer, trackpad gestures, the follow-along highlight | Yes |
 | **Screen Recording** | OCR fallback for images, PDFs and apps without accessible text | Optional |
 | **Audio capture** | Ducking other apps' audio while Earshot speaks | Optional |
+| **Microphone** | Voice conversations with Claude (asked the first time you start one), and hearing the Mac from the phone app | No |
 
 Each one is explained and linked from **Earshot → Settings → General**; everything optional degrades gracefully when not granted.
 
@@ -126,6 +128,7 @@ Every shortcut and gesture below is rebindable in Settings.
 | Read the last thing again | ⌃⌥Z | |
 | Read the latest reply in the chat in front | ⌃⌥E | |
 | What's needed from me? (only the question or decision in the latest reply) | ⌃⌥D | |
+| Talk with Claude (start / end) | ⌃⌥T | |
 | Play the listening queue (again: skip to the next) | ⌃⌥Q | |
 | Auto-read new text on this page (on/off) | ⌃⌥L | |
 | Summarize the page or selection, then offer to read it | ⌃⌥G | 4-finger triple-tap |
@@ -145,7 +148,9 @@ Every shortcut and gesture below is rebindable in Settings.
 
 **Follow along.** Per-word timings from the engine drive a highlight drawn over the page. The spoken line stays at one height (just above the middle by default) while a few lines are read (six by default), then the page eases them up together in one soft glide; scroll yourself and it waits, then glides back. Where it sits, glide time, easing, and an older page-turn style are in Settings. The highlight rides your manual scrolling too, and clicking any word jumps the voice there. OCR readings get a highlight as well.
 
-**Notifications.** Banners are announced by app and sender, with per-app rules and quiet hours: read in full, summarize first, announce only, or stay silent. Answer "Read it?" with a four-finger tap or ⌃⌥N; Earshot never uses the microphone. A playing video can keep playing, duck, or pause while the notification is read.
+**Notifications.** Banners are announced by app and sender, with per-app rules and quiet hours: read in full, summarize first, announce only, or stay silent. Answer "Read it?" with a four-finger tap or ⌃⌥N; no microphone needed. A playing video can keep playing, duck, or pause while the notification is read.
+
+**Voice conversations.** The Mac's own microphone (never the earbuds', which would turn their sound into a phone call) is on only while a conversation is, and macOS shows its orange dot. macOS's on-device recogniser writes down what you say; no sound is stored or sent. The words go to Claude like typed ones, through one `claude` process that has no tools, saves nothing and ends with the call. A conversation ends by itself after two minutes of quiet, when the screen locks, or when another app starts a call. On speakers it listens only between its own sentences.
 
 **Hindi.** Paragraphs that are mostly Devanagari switch to a Hindi voice automatically (choose which in Settings → Voice), so mixed Hindi/English pages read naturally end to end.
 
@@ -168,13 +173,14 @@ Every shortcut and gesture below is rebindable in Settings.
 - [`app/Sources/Earshot/TextGrabber.swift`](app/Sources/Earshot/TextGrabber.swift) — Accessibility text markers for web content, character ranges for native text views, Vision OCR as fallback.
 - [`app/Sources/Earshot/HUD.swift`](app/Sources/Earshot/HUD.swift) — the on-page word highlight and teleprompter auto-scroll.
 - [`app/Sources/Earshot/Trackpad.swift`](app/Sources/Earshot/Trackpad.swift) — raw multitouch frames → tap recognizer.
-- [`app/Sources/Earshot/NotificationWatcher.swift`](app/Sources/Earshot/NotificationWatcher.swift) — new Notification Center banners via Accessibility; `Announcer.swift` decides what to say; `VoiceReply.swift` hears yes/no on-device.
+- [`app/Sources/Earshot/NotificationWatcher.swift`](app/Sources/Earshot/NotificationWatcher.swift) — new Notification Center banners via Accessibility; `Announcer.swift` decides what to say.
 - [`app/Sources/Earshot/Ducker.swift`](app/Sources/Earshot/Ducker.swift) — a Core Audio process tap of everything except Earshot, replayed through a private aggregate device at a ramped gain.
+- [`app/Sources/Earshot/TalkMode.swift`](app/Sources/Earshot/TalkMode.swift) — voice conversations: `TalkMic` hears, `TalkEars` writes down, `TalkBrain` is Claude, `TalkVoice` speaks, `TalkFlow` (in the core) decides whose turn it is.
 - [`app/Sources/EarshotCore`](app/Sources/EarshotCore) — the testable core: text cleanup, tap recognition, OCR layout, auto-read diffing, preferences.
 
 ## 🔒 Privacy
 
-Everything runs on your Mac. **No text, audio or telemetry leaves it** — the engine downloads its model once at install and runs offline from then on. Logs stay in `~/Library/Logs/Earshot/` (`earshot.log`, and `earshot.old.log` before it; at most 2 MB each once the first full one is replaced); they hold times, places and lengths, not the text, unless you turn that on in Settings › General (it goes off again when Earshot restarts).
+Reading runs entirely on your Mac. **No text, audio or telemetry leaves it**, except what you ask Claude for: the words you say in a voice conversation, and a reply you have it summarize. (Never the sound.) For the voice, the engine downloads its model once at install and runs offline from then on. Logs stay in `~/Library/Logs/Earshot/` (`earshot.log`, and `earshot.old.log` before it; at most 2 MB each once the first full one is replaced); they hold times, places and lengths, not the text, unless you turn that on in Settings › General (it goes off again when Earshot restarts).
 
 ## 🩹 Troubleshooting
 
