@@ -16,8 +16,12 @@ public struct TalkFlow: Sendable {
         case sentence(String), replyEnded
         /// From the voice: a sentence was heard to its end; nothing is left to play.
         case played(String), voiceEmpty
+        /// Something to say that Claude on the call didn't write, and what to tell it with the user's next words.
+        case announce([String], note: String)
         /// Esc.
         case hush
+        /// Never mind any of it: also what was said and not sent yet. Claude is told `note` with the user's next words.
+        case forget(note: String)
     }
 
     public enum Act: Equatable, Sendable {
@@ -39,10 +43,15 @@ public struct TalkFlow: Sendable {
     private var said = ""
     private var given: [String] = [], heard: [String] = []
     private var note = ""
+    /// The user's words that were sent last, as they were heard.
+    public private(set) var lastSaid = ""
 
     public init() {}
 
     public var phase: Phase { hearing ? .hearing : voicing ? .speaking : writing ? .thinking : .listening }
+
+    /// Nobody is saying anything, and nothing half said is waiting for its rest.
+    public var isFree: Bool { phase == .listening && said.isEmpty }
 
     public mutating func on(_ event: Event) -> [Act] {
         switch event {
@@ -95,8 +104,21 @@ public struct TalkFlow: Sendable {
             voicing = false
             held = false
             return []
+        case .announce(let sentences, let more):
+            note += more
+            guard isFree, !sentences.isEmpty else { return [] }
+            voicing = true
+            given = sentences
+            heard = []
+            return sentences.map { .speak($0) }
         case .hush:
             return drop()
+        case .forget(let more):
+            hearing = false
+            said = ""
+            let acts = drop()
+            note += more
+            return acts
         }
     }
 
@@ -108,7 +130,7 @@ public struct TalkFlow: Sendable {
         guard writing || voicing else { return [] }
         // Claude has the whole reply in its memory, but only part of it was heard.
         if heard.count < given.count {
-            note = heard.last.map { "[You were interrupted. The last sentence they heard was: “\($0)”]\n" } ?? "[You were interrupted before they heard any of that.]\n"
+            note += heard.last.map { "[You were interrupted. The last sentence they heard was: “\($0)”]\n" } ?? "[You were interrupted before they heard any of that.]\n"
         }
         writing = false
         voicing = false
@@ -120,6 +142,7 @@ public struct TalkFlow: Sendable {
 
     private mutating func send() -> [Act] {
         let text = note + said
+        lastSaid = said
         note = ""
         said = ""
         given = []

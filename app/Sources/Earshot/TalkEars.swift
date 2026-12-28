@@ -17,6 +17,8 @@ protocol TalkHearing: AnyObject {
     var onEvent: ((TalkHeard) -> Void)? { get set }
     func take(_ samples: [Int16])
     func setDeaf(_ on: Bool)
+    /// Once the recogniser is loaded; the first time on a busy Mac takes seconds.
+    func warmUp() async
     func close()
 }
 
@@ -61,6 +63,11 @@ final class TalkEars: TalkHearing, @unchecked Sendable {
     init(locale: Locale) {
         self.locale = locale
         queue.async { self.spare = Turn(locale) }
+    }
+
+    func warmUp() async {
+        let first = await withCheckedContinuation { c in queue.async { c.resume(returning: self.spare) } }
+        await first?.isReady()
     }
 
     func close() {
@@ -132,7 +139,10 @@ final class TalkEars: TalkHearing, @unchecked Sendable {
             self.queue.async {
                 guard !self.closed else { return }
                 if self.spare == nil { self.spare = Turn(self.locale) }
-                if error == Turn.tooLong { self.send(.missed) }
+                if error == Turn.tooLong {
+                    Log.write("talk: the recogniser took too long")
+                    self.send(.missed)
+                }
                 else if let error { self.send(.failed(error)) }
                 else { self.send(.final(text, TalkTiming(lastSound: sound, pause: quiet, wrote: Date().timeIntervalSince(over)))) }
             }
@@ -180,6 +190,8 @@ private final class Turn: @unchecked Sendable {
         }
     }
 
+    func isReady() async { await ready.value }
+
     private func fail(_ why: String) { lock.withLock { failure = failure ?? why } }
 
     private func got(_ text: String, final: Bool) {
@@ -217,7 +229,7 @@ private final class Turn: @unchecked Sendable {
             tell()
         }
         // Never leave someone waiting for an answer: what's there by then will do.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [self] in
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [self] in
             fail(Self.tooLong)
             tell()
         }
