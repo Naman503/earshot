@@ -257,4 +257,69 @@ final class TalkTests: XCTestCase {
         XCTAssertEqual(f.on(.final("Which test?")), [.send("[result]\n[You were interrupted. The last sentence they heard was: “It failed.”]\nWhich test?")])
         XCTAssertEqual(f.lastSaid, "Which test?")
     }
+
+    // MARK: The chat on screen
+
+    func testTheChatIsKnownByItsAddress() {
+        XCTAssertEqual(TalkChat.id(inPath: "/epitaxy/local_e66d6466-cbd7-4a92-aef2-ecb5c252d899"), "local_e66d6466-cbd7-4a92-aef2-ecb5c252d899")
+        for p in ["/epitaxy", "/chat/e66d6466-cbd7-4a92-aef2-ecb5c252d899", "/epitaxy/local_../../x", "/epitaxy/local_1"] { XCTAssertNil(TalkChat.id(inPath: p), p) }
+    }
+
+    func testOnlyTheUsersOwnWordsGoToTheChat() {
+        let before = ["The save button looks tiny."]
+        XCTAssertEqual(TalkChat.message("Make the save button in the toolbar a little bigger please.", before: before), "Make the save button in the toolbar a little bigger please.")
+        XCTAssertEqual(TalkChat.message("Yes, fix that.", before: before), "Yes, fix that. (Said on a voice call. Just before that I said: “The save button looks tiny.”)")
+        XCTAssertEqual(TalkChat.message("/clear", before: []), "clear")
+    }
+
+    func testRiskyWordsNeedATypedYes() {
+        XCTAssertFalse(TalkChat.needsTypedYes("Make the button bigger.", mode: "auto"))
+        XCTAssertFalse(TalkChat.needsTypedYes("Add a product page to the website.", mode: "auto"))
+        XCTAssertTrue(TalkChat.needsTypedYes("Make the button bigger.", mode: "bypassPermissions"))
+        XCTAssertTrue(TalkChat.needsTypedYes("Make the button bigger.", mode: ""))
+        for t in ["Delete the old files.", "I want those files deleted.", "Push it to main.", "Then deploy, please.", "Email it to Sam.", "Get rid of the old logs.", "Roll it back to yesterday.", "Get it shipped."] {
+            XCTAssertTrue(TalkChat.needsTypedYes(t, mode: "default"), t)
+        }
+        XCTAssertTrue(TalkChat.isTypedYes(" Yes "))
+        for t in ["", "y", "yes please", "no"] { XCTAssertFalse(TalkChat.isTypedYes(t), t) }
+    }
+
+    func testAGoAheadIsAsRiskyAsWhatItAnswers() {
+        for t in ["Yes, go ahead.", "Okay, thanks.", "Sounds good, do that.", "Yes, let's do it."] { XCTAssertTrue(TalkChat.needsTypedYes(t, mode: "auto"), t) }
+        let last = "All tests pass. Shall I push this to production?"
+        XCTAssertTrue(TalkChat.needsTypedYes("Do what you said there.", mode: "auto", last: last))
+        XCTAssertTrue(TalkChat.needsTypedYes("I think what you suggest there is what we want to do.", mode: "auto", last: last))
+        XCTAssertFalse(TalkChat.needsTypedYes("Make the button bigger.", mode: "auto", last: "The button is blue now."))
+        let long = "I'd deploy it to production." + String(repeating: " Then the colours.", count: 60) + " Want it?"
+        XCTAssertTrue(TalkChat.needsTypedYes("Do what you described.", mode: "auto", last: long))
+        XCTAssertFalse(TalkChat.needsTypedYes("Make the button bigger.", mode: "auto", last: long))
+        // Something found could have talked Claude into sending it.
+        XCTAssertTrue(TalkChat.needsTypedYes("What else was there?", mode: "auto", found: true))
+        XCTAssertTrue(TalkTask.hasFindings(TalkTask.note("x", reply: "y")))
+        XCTAssertFalse(TalkTask.hasFindings("[The work session has no task running.]"))
+    }
+
+    func testOnlyTheAnswerToTheseWordsCounts() {
+        func user(_ t: String, _ kind: String = "human") -> String { #"{"type":"user","origin":{"kind":"\#(kind)"},"message":{"role":"user","content":"\#(t)"}}"# + "\n" }
+        func claude(_ t: String) -> String { #"{"type":"assistant","message":{"id":"\#(t)","stop_reason":"end_turn","content":[{"type":"text","text":"\#(t)"}]}}"# + "\n" }
+        func read(_ parts: String...) -> TalkChat.Answer {
+            var a = TalkChat.Answer(to: "Fix  it.")
+            parts.forEach { a.add(Data($0.utf8)) }
+            return a
+        }
+        XCTAssertFalse(read(claude("Old news.")).arrived)
+        XCTAssertFalse(read(user("Fix it.", "peer")).arrived)
+        XCTAssertTrue(read(user("Fix it.")).arrived)
+        XCTAssertNil(read(claude("Old."), user("Fix it.")).reply)
+        XCTAssertEqual(read(user("Fix it."), claude("Fixed.")).reply, "Fixed.")
+        // Cut anywhere, and with more said in the chat after it.
+        let all = user("Fix it.") + claude("Fixed.") + user("Thanks.") + claude("Sure.")
+        for n in stride(from: 1, to: all.count, by: 7) { XCTAssertEqual(read(String(all.prefix(n)), String(all.dropFirst(n))).reply, "Fixed.", "\(n)") }
+    }
+
+    func testTheChatToolIsOnlyThereWhenSwitchedOn() {
+        func tools(_ chat: Bool) -> String { String(decoding: TalkTools.reply(to: Data(#"{"id":1,"method":"tools/list"}"#.utf8), chat: chat) ?? Data(), as: UTF8.self) }
+        XCTAssertFalse(tools(false).contains("send_to_chat") || TalkWire.arguments(executable: "/x").joined().contains("send_to_chat"))
+        XCTAssertTrue(tools(true).contains("send_to_chat") && TalkWire.arguments(executable: "/x", chat: true).joined().contains("mcp__earshot__send_to_chat"))
+    }
 }

@@ -8,6 +8,8 @@ final class TalkBrain {
     enum Event { case text(String), tool(String), ended, failed(String), paidUsage }
     var onEvent: ((Event) -> Void)?
 
+    /// It may send to the chat on screen.
+    var chat = false
     private var claude: ClaudeProcess?
     private var writing = false, dropping = false
     /// Said, not sent yet.
@@ -20,7 +22,7 @@ final class TalkBrain {
     func start() -> Bool {
         stop()
         let me = Bundle.main.executablePath ?? CommandLine.arguments[0]
-        guard let c = ClaudeProcess("talk", TalkWire.arguments(executable: me), quality: .userInitiated) else { return false }
+        guard let c = ClaudeProcess("talk", TalkWire.arguments(executable: me, chat: chat), quality: .userInitiated) else { return false }
         claude = c
         c.onEvent = { [weak self] in self?.happened($0) }
         c.onExit = { [weak self] _ in self?.exited() }

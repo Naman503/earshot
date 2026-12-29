@@ -27,6 +27,8 @@ final class TalkVoice {
     private var items: [Item] = []
     /// Goes up when what's queued is dropped.
     private var round = 0
+    /// Something given since it was last quiet couldn't be made into sound.
+    private(set) var missedSome = false
     private var open = false, held = false, sounded = false, active = false
     private var usual: (route: (() -> Void)?, reset: (() -> Void)?)
     private var device: OutputDevice?
@@ -92,6 +94,7 @@ final class TalkVoice {
     func speak(_ raw: String) {
         let text = TextPrep.apply(settings.pronunciations, to: TextPrep.clean(raw, options: settings.textOptions))
         let item = Item(raw), mine = round
+        if items.isEmpty { missedSome = false }
         items.append(item)
         let speed = reader.speed, useKokoro = settings.engine == .kokoro && kokoro.status == .ready
         Task {
@@ -103,7 +106,7 @@ final class TalkVoice {
             let ends = text.last.map { ".!?…".contains($0) } ?? true
             item.audio = made.flatMap { audio.buffer(for: $0, tail: ends ? 0.14 : 0.04)?.buffer }
             item.made = true
-            if item.audio == nil { Log.write("talk: a sentence made no sound") }
+            if item.audio == nil { missedSome = true; Log.write("talk: a sentence made no sound") }
             queueReady()
         }
     }

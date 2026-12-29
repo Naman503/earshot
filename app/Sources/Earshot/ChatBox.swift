@@ -1,0 +1,273 @@
+import AppKit
+import ApplicationServices
+import EarshotCore
+
+/// The Claude chat open on screen, for a voice conversation: finds out exactly which one
+/// it is, puts the user's words into its message box and presses Send. It touches only
+/// that box and that button, never the keyboard or the pointer, and gives up at any doubt.
+enum ChatBox {
+    struct Chat: Sendable {
+        let id: String, title: String, mode: String, transcript: URL
+        /// What Claude said last in it.
+        var last = ""
+    }
+    /// Why it wasn't sent, as it's said aloud.
+    struct Problem: Error { let words: String; init(_ words: String) { self.words = words } }
+
+    /// Lets go of a message until the very moment Send is pressed.
+    final class Ticket: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false, pressed = false, held = false
+        /// False when it's too late.
+        func cancel() -> Bool { lock.withLock { if !pressed { cancelled = true }; return cancelled } }
+        var isCancelled: Bool { lock.withLock { cancelled } }
+        /// The user is making a sound that may turn out to be “no”: not now.
+        func hold(_ on: Bool) { lock.withLock { held = on } }
+        /// Waits for that to be over; a sound that goes on and on is a no.
+        fileprivate func waitForQuiet() {
+            for _ in 0..<100 where lock.withLock({ held && !cancelled }) { usleep(50_000) }
+        }
+        /// The last word on it: true once, and no cancelling after that.
+        fileprivate func press() -> Bool { lock.withLock { if !cancelled, !held { pressed = true }; return pressed } }
+    }
+
+    /// Where to look (tests look elsewhere).
+    struct Place: Sendable {
+        var bundle = "com.anthropic.claudefordesktop", host: String? = "claude.ai"
+        var records = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
+        var transcripts = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
+    }
+    nonisolated(unsafe) static var place = Place()
+
+    // MARK: Which chat
+
+    /// The one chat on screen, if it can take a message right now.
+    static func open() throws -> Chat { try look().chat }
+
+    private struct Seen { let chat: Chat, page: AXUIElement, box: AXUIElement }
+
+    private static func look() throws -> Seen {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: place.bundle).first else { throw Problem("Claude isn't open.") }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 2)
+        AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        var pages: [(page: AXUIElement, id: String, front: Bool)] = []
+        // The page's contents show up a moment after they're first asked for.
+        for _ in 0..<8 {
+            pages = chatPages(root)
+            if let first = pages.first, try !boxes(in: first.page).isEmpty { break }
+            usleep(250_000)
+        }
+        let old = try pages.flatMap { try boxes(in: $0.page) }
+        if !old.isEmpty {
+            old.forEach(refresh)
+            usleep(200_000)
+            pages = chatPages(root)
+        }
+        let front = pages.filter(\.front)
+        guard let page = front.count == 1 ? front[0] : pages.count == 1 ? pages[0] : nil else {
+            throw Problem(pages.isEmpty ? "No chat is open in Claude." : "More than one chat window is open, so I can't tell which one you mean.")
+        }
+        let found = try boxes(in: page.page)
+        guard found.count == 1, let box = found.first else {
+            throw Problem(found.isEmpty ? "I can't find that chat's message box." : "Two chats are open side by side, so I can't tell which one you mean.")
+        }
+        var chat = try record(page.id)
+        guard draft(in: box).isEmpty else { throw Problem("There's already something written in that chat's box, so I left it alone.") }
+        guard try !hasAttachment(page.page, box) else { throw Problem("Something is attached in that chat's box, so I left it alone.") }
+        guard let last = lastReply(chat.transcript) else {
+            throw Problem("That chat is still working, or waiting for you. Ask me again when it's done.")
+        }
+        chat.last = last
+        return Seen(chat: chat, page: page.page, box: box)
+    }
+
+    /// A window that's hidden behind others keeps showing what was there when it was last seen.
+    /// Asking its box to be in view (it always is) brings it up to date a moment later.
+    private static func refresh(_ box: AXUIElement) { AXUIElementPerformAction(box, "AXScrollToVisible" as CFString) }
+
+    /// Claude's last answer, or nil when that chat isn't done.
+    private static func lastReply(_ transcript: URL) -> String? {
+        guard case .finished(_, let text) = SessionTranscript.parse(tail: tail(transcript, 400_000), partial: true).state else { return nil }
+        return text
+    }
+
+    private static func chatPages(_ root: AXUIElement) -> [(AXUIElement, String, Bool)] {
+        let focused = root.element(kAXFocusedWindowAttribute) ?? root.element(kAXMainWindowAttribute)
+        var windows = root.elements(kAXWindowsAttribute)
+        // (Windows on another desktop aren't in the list.)
+        if windows.isEmpty, let focused { windows = [focused] }
+        return windows.compactMap { w in
+            var id: String?
+            let page = w.first(limit: 1500) { el in
+                guard el.role == "AXWebArea" else { return false }
+                id = chatID(el)
+                return id != nil
+            }
+            return page.flatMap { p in id.map { (p, $0, focused.map { CFEqual($0, w) } ?? false) } }
+        }
+    }
+
+    private static func chatID(_ page: AXUIElement) -> String? {
+        guard let url = page.value("AXURL") as? URL, place.host == nil || url.host == place.host else { return nil }
+        return TalkChat.id(inPath: url.path)
+    }
+
+    private static func boxes(in page: AXUIElement) throws -> [AXUIElement] {
+        try page.all { $0.role == "AXTextArea" && $0.label == "Prompt" }
+    }
+
+    /// What Claude itself keeps about the chat: its name, how freely it may act, its transcript.
+    private static func record(_ id: String) throws -> Chat {
+        let fm = FileManager.default
+        func inside(_ u: URL) -> [URL] { (try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? [] }
+        let files = inside(place.records).flatMap(inside).map { $0.appendingPathComponent("\(id).json") }.filter { fm.fileExists(atPath: $0.path) }
+        // One for each account Claude was used with. They must all mean the same transcript; the newest has the current name.
+        let newest = files.sorted { changed($0) > changed($1) }
+        let records = newest.compactMap { f in (try? Data(contentsOf: f)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }
+        guard let o = records.first, records.count == files.count, records.allSatisfy({ $0["sessionId"] as? String == id }),
+              Set(records.map { $0["cliSessionId"] as? String }).count == 1, let cli = o["cliSessionId"] as? String, UUID(uuidString: cli) != nil,
+              let transcript = inside(place.transcripts).map({ $0.appendingPathComponent("\(cli).jsonl") }).first(where: { fm.fileExists(atPath: $0.path) })
+        else { throw Problem("I can't tell which chat that is.") }
+        let modes = Set(records.map { $0["permissionMode"] as? String ?? "" })
+        // (An unknown mode always needs a typed yes.)
+        return Chat(id: id, title: o["title"] as? String ?? "", mode: modes.count == 1 ? modes.first ?? "" : "", transcript: transcript)
+    }
+
+    private static func changed(_ file: URL) -> Date {
+        ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date) ?? .distantPast
+    }
+
+    private static func draft(in box: AXUIElement) -> String {
+        TalkChat.plain((box.value(kAXValueAttribute) as? String) ?? "?")
+    }
+
+    private static func hasAttachment(_ page: AXUIElement, _ box: AXUIElement) throws -> Bool {
+        guard let f = box.frame else { return true }
+        let near = CGRect(x: f.minX - 40, y: f.minY - 180, width: f.width + 80, height: f.height + 220)
+        return try !page.all { $0.role == "AXButton" && $0.label.hasPrefix("Remove") && ($0.frame.map(near.intersects) ?? false) }.isEmpty
+    }
+
+    // MARK: Sending
+
+    /// Puts `text` into the box of `chat` and presses Send. Returns where the transcript ended before.
+    static func send(_ text: String, to chat: Chat, _ ticket: Ticket) throws -> UInt64 {
+        // All of it again: time has passed.
+        let now = try look()
+        guard now.chat.id == chat.id, now.chat.transcript == chat.transcript else { throw Problem("Another chat is open now, so I didn't send it.") }
+        guard now.chat.mode == chat.mode, now.chat.last == chat.last else { throw Problem("That chat changed in the meantime, so I didn't send it.") }
+        let end = size(chat.transcript)
+        guard !ticket.isCancelled else { throw Problem("Not sent.") }
+        // Looking took a moment, too: these two right before writing.
+        guard draft(in: now.box).isEmpty, chatID(now.page) == chat.id else { throw Problem("That chat changed in the meantime, so I didn't send it.") }
+        do {
+            guard AXUIElementSetAttributeValue(now.box, kAXValueAttribute as CFString, text as CFString) == .success else { throw Problem("I couldn't write in that chat's box.") }
+            var button: AXUIElement?
+            for _ in 0..<30 where button == nil {
+                refresh(now.box)
+                usleep(100_000)
+                guard !ticket.isCancelled else { throw Problem("Not sent.") }
+                if draft(in: now.box) == TalkChat.plain(text) { button = try sendButton(now.page, now.box) }
+            }
+            guard let button else { throw Problem("I couldn't get your words into that chat properly, so I didn't send them.") }
+            ticket.waitForQuiet()
+            guard lastReply(chat.transcript) == chat.last, draft(in: now.box) == TalkChat.plain(text), chatID(now.page) == chat.id else {
+                throw Problem("That chat changed in the meantime, so I didn't send it.")
+            }
+            guard ticket.press() else { throw Problem("Not sent.") }
+            let pressed = AXUIElementPerformAction(button, kAXPressAction as CFString)
+            // (No answer in time doesn't mean it wasn't pressed: the transcript will tell.)
+            guard pressed == .success || pressed == .cannotComplete else { throw Problem("That chat's Send button didn't work, so I didn't send it.") }
+        } catch {
+            takeBack(text, from: now.box)
+            throw error
+        }
+        return end
+    }
+
+    /// Empties the box again, if it holds these words and nothing else.
+    private static func takeBack(_ text: String, from box: AXUIElement) {
+        // (They may still be on their way in.)
+        for _ in 0..<15 {
+            refresh(box)
+            usleep(100_000)
+            if draft(in: box) == TalkChat.plain(text) {
+                AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "" as CFString)
+                return
+            }
+        }
+    }
+
+    private static func sendButton(_ page: AXUIElement, _ box: AXUIElement) throws -> AXUIElement? {
+        guard let f = box.frame else { return nil }
+        let near = CGRect(x: f.minX - 40, y: f.minY - 60, width: f.width + 160, height: f.height + 140)
+        let buttons = try page.all { $0.role == "AXButton" && ($0.frame.map(near.intersects) ?? false) }
+        let send = buttons.filter { TalkChat.isSend($0.label) && $0.value(kAXEnabledAttribute) as? Bool != false }
+        if send.count != 1 { Log.write("talk chat: \(send.count) Send buttons among \(Log.quote(buttons.map(\.label).joined(separator: ", "), 200))") }
+        return send.count == 1 ? send[0] : nil
+    }
+
+    // MARK: The transcript
+
+    static func added(to transcript: URL, since end: UInt64) -> Data {
+        guard let h = try? FileHandle(forReadingFrom: transcript) else { return Data() }
+        defer { try? h.close() }
+        guard (try? h.seek(toOffset: end)) != nil, let data = try? h.readToEnd() else { return Data() }
+        return data
+    }
+
+    private static func size(_ file: URL) -> UInt64 {
+        ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.uint64Value ?? 0
+    }
+
+    private static func tail(_ file: URL, _ bytes: UInt64) -> String {
+        let all = size(file)
+        // (The first line is taken for a cut one: give it one to lose.)
+        let text = String(decoding: added(to: file, since: all > bytes ? all - bytes : 0), as: UTF8.self)
+        return all > bytes ? text : "{}\n" + text
+    }
+}
+
+private extension AXUIElement {
+    func value(_ name: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(self, name as CFString, &v) == .success ? v : nil
+    }
+    func element(_ name: String) -> AXUIElement? {
+        value(name).flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+    }
+    func elements(_ name: String) -> [AXUIElement] { value(name) as? [AXUIElement] ?? [] }
+    var role: String { value(kAXRoleAttribute) as? String ?? "" }
+    var label: String {
+        [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { value($0) as? String }.first { !$0.isEmpty } ?? ""
+    }
+    var frame: CGRect? {
+        guard let v = value("AXFrame"), CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
+        var r = CGRect.zero
+        return AXValueGetValue(v as! AXValue, .cgRect, &r) ? r : nil
+    }
+
+    /// Breadth first; `nil` when it isn't among the first `limit`.
+    func first(limit: Int, _ want: (AXUIElement) -> Bool) -> AXUIElement? {
+        var queue = [self], i = 0
+        while i < queue.count, i < limit {
+            if want(queue[i]) { return queue[i] }
+            queue += queue[i].elements(kAXChildrenAttribute)
+            i += 1
+        }
+        return nil
+    }
+
+    /// Everything on this page, but not on pages inside it (Claude's browser pane).
+    /// A page too large to see all of could hide a second chat: that's a doubt, too.
+    func all(_ want: (AXUIElement) -> Bool) throws -> [AXUIElement] {
+        var out: [AXUIElement] = [], stack = elements(kAXChildrenAttribute), n = 0
+        while let el = stack.popLast() {
+            n += 1
+            guard n < 30_000 else { throw ChatBox.Problem("That chat is too long for me to check safely, so I left it alone.") }
+            if want(el) { out.append(el) }
+            if el.role != "AXWebArea" { stack += el.elements(kAXChildrenAttribute) }
+        }
+        return out
+    }
+}

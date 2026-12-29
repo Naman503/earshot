@@ -61,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         insights = InsightsStore(saving: !Self.isSecondCopy)
         reader.insights = insights
         hud = HUD(reader: reader, settings: settings)
-        talk = TalkMode(reader: reader, audio: audio, kokoro: kokoro, settings: settings)
+        talk = TalkMode(reader: reader, audio: audio, kokoro: kokoro, settings: settings, summarizer: replySummarizer)
         talk.onChange = { [weak self] in
             guard let self else { return }
             self.showWhatsOn(self.reader.state)
@@ -314,7 +314,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showWhatsOn(_ state: Reader.State) {
         statusItem.button?.image = NSImage(systemSymbolName: talk.isOn ? "mic.fill" : state == .idle ? "headphones" : "waveform",
                                            accessibilityDescription: "Earshot")
-        hotKeys.setEscapeActive((state != .idle || talk.isOn && talk.canHush) && settings.escapeStops)
+        // (Esc works in every app: a test copy would take the user's own.)
+        hotKeys.setEscapeActive(!Self.isSecondCopy && (state != .idle || talk.isOn && talk.canHush) && settings.escapeStops)
     }
 
     private var mediaKeys: MediaKeys?
@@ -1658,6 +1659,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         Log.write("whats-needed-test: \(chat.final.count) chars, from the \(source) in \(Int(Date().timeIntervalSince(started) * 1000)) ms: “\(ask?.spoken ?? "nothing")”")
                     }
                 }
+            case "--chat-look":
+                // Which Claude chat a voice conversation would send to, and why not. Writes nothing.
+                Task.detached {
+                    let from = Date()
+                    let found: String
+                    do { let c = try ChatBox.open(); found = "\(c.id), \(c.mode), \(Log.quote(c.title)), last \(c.last.count) chars" } catch { found = (error as? ChatBox.Problem)?.words ?? "?" }
+                    Log.write("chat-look: \(found) in \(Int(Date().timeIntervalSince(from) * 1000)) ms")
+                }
             case "--talk-test":
                 // A whole conversation with sound files for the microphone, muted, with the real
                 // Claude: "say:a.wav|until:speaking|say:b.wav|until:listening|wait:2|end".
@@ -1665,6 +1674,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 waitForEngine { self.talk.runTest(value) }
             case "--talk-shot":
                 talk.saveShots(to: URL(fileURLWithPath: value))
+                ChatConfirm.save(to: URL(fileURLWithPath: value).appendingPathComponent("talk-confirm.png"))
                 exit(0)
             case "--one-line-test":
                 // Muted: one short line on a closed output. The voice is often

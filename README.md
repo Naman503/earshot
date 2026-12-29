@@ -154,6 +154,8 @@ Every shortcut and gesture below is rebindable in Settings.
 
 **Tasks in a conversation.** Claude decides what needs looking up and always says aloud that it passed it on. A second `claude` process then gets your exact words and the last few turns, runs only as long as the task (ten minutes at most, one at a time), and its answer is read in at most three sentences once there's a pause; ask about it to hear more. “Stop that” ends it, and so does hanging up. It can read files and search the web, nothing else: no commands, no changes, no opening of web pages. It sees only the folders you've used Claude Code in during the last 90 days, never ones in Desktop, Documents, Downloads or Library, and never keys, `.env` files or credentials. What it reads goes to Claude, as in Claude Code, and it uses your plan's limits.
 
+**Sending to a chat.** Off until you switch it on in Settings (*Voice conversations can send to the chat open in Claude*). Then something to be built, changed or run goes, in your own words, to the one Claude chat on screen, and its answer is read to you if the conversation is still on. Earshot knows the chat by its id, says its name first, and any word from you before it goes cancels it. It sends nothing when that chat is working or waiting for you, when there's a draft or an attachment in the box, when two chats are open side by side, or when it's in any doubt. Requests with words like delete, push, deploy, send or pay, a bare “go ahead”, short replies to a chat that just asked about something like that, and every request to a chat that skips permissions wait until you type yes; that word list can't catch everything, so Claude's own permission questions stay on screen for you to answer.
+
 **Hindi.** Paragraphs that are mostly Devanagari switch to a Hindi voice automatically (choose which in Settings → Voice), so mixed Hindi/English pages read naturally end to end.
 
 **Pronunciations.** Teach it names and jargon once in Settings.
@@ -177,12 +179,12 @@ Every shortcut and gesture below is rebindable in Settings.
 - [`app/Sources/Earshot/Trackpad.swift`](app/Sources/Earshot/Trackpad.swift) — raw multitouch frames → tap recognizer.
 - [`app/Sources/Earshot/NotificationWatcher.swift`](app/Sources/Earshot/NotificationWatcher.swift) — new Notification Center banners via Accessibility; `Announcer.swift` decides what to say.
 - [`app/Sources/Earshot/Ducker.swift`](app/Sources/Earshot/Ducker.swift) — a Core Audio process tap of everything except Earshot, replayed through a private aggregate device at a ramped gain.
-- [`app/Sources/Earshot/TalkMode.swift`](app/Sources/Earshot/TalkMode.swift) — voice conversations: `TalkMic` hears, `TalkEars` writes down, `TalkBrain` is Claude, `TalkVoice` speaks, `TalkWork` looks things up, `TalkFlow` (in the core) decides whose turn it is.
+- [`app/Sources/Earshot/TalkMode.swift`](app/Sources/Earshot/TalkMode.swift) — voice conversations: `TalkMic` hears, `TalkEars` writes down, `TalkBrain` is Claude, `TalkVoice` speaks, `TalkWork` looks things up, `ChatBox` sends to the chat on screen, `TalkFlow` (in the core) decides whose turn it is.
 - [`app/Sources/EarshotCore`](app/Sources/EarshotCore) — the testable core: text cleanup, tap recognition, OCR layout, auto-read diffing, preferences.
 
 ## 🔒 Privacy
 
-Reading runs entirely on your Mac. **No text, audio or telemetry leaves it**, except what you ask Claude for: the words you say in a voice conversation, the files a task in it reads, and a reply you have it summarize. (Never the sound.) For the voice, the engine downloads its model once at install and runs offline from then on. Logs stay in `~/Library/Logs/Earshot/` (`earshot.log`, and `earshot.old.log` before it; at most 2 MB each once the first full one is replaced); they hold times, places and lengths, not the text, unless you turn that on in Settings › General (it goes off again when Earshot restarts).
+Reading runs entirely on your Mac. **No text, audio or telemetry leaves it**, except what you ask Claude for: the words you say in a voice conversation, the files a task in it reads, what you have it send to a chat, and a reply you have it summarize. (Never the sound.) For the voice, the engine downloads its model once at install and runs offline from then on. Logs stay in `~/Library/Logs/Earshot/` (`earshot.log`, and `earshot.old.log` before it; at most 2 MB each once the first full one is replaced); they hold times, places and lengths, not the text, unless you turn that on in Settings › General (it goes off again when Earshot restarts).
 
 ## 🩹 Troubleshooting
 

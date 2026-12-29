@@ -20,30 +20,34 @@ public enum SessionTranscript {
     /// another session, a scheduled wake-up). Those turns are progress notes,
     /// not "your reply is ready".
     public static func parse(tail: String, partial: Bool = false) -> (title: String?, state: State, automatic: Bool) {
-        var title: String?
-        var automatic = false
-        var state = State.unknown
-        var replyID: String?
-        var replyText: [String] = []
+        var reader = Reader()
         var lines = tail.split(separator: "\n", omittingEmptySubsequences: true)
         if partial, !lines.isEmpty { lines.removeFirst() }
-        for line in lines {
-            guard let data = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let type = obj["type"] as? String else { continue }
-            if type == "custom-title", let t = obj["customTitle"] as? String, !t.isEmpty { title = t; continue }
-            if type == "ai-title", title == nil, let t = obj["aiTitle"] as? String, !t.isEmpty { title = t; continue }
+        for line in lines { reader.add(line: Data(line.utf8)) }
+        return (reader.title, reader.state, reader.automatic)
+    }
+
+    /// Takes a transcript a line at a time, so a growing one is only read once.
+    struct Reader {
+        private(set) var title: String?, automatic = false, state = State.unknown
+        private var replyID: String?, replyText: [String] = []
+
+        mutating func add(line: Data) {
+            guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let type = obj["type"] as? String else { return }
+            if type == "custom-title", let t = obj["customTitle"] as? String, !t.isEmpty { title = t; return }
+            if type == "ai-title", title == nil, let t = obj["aiTitle"] as? String, !t.isEmpty { title = t; return }
             guard type == "assistant" || type == "user", obj["isSidechain"] as? Bool != true,
-                  let message = obj["message"] as? [String: Any] else { continue }
+                  let message = obj["message"] as? [String: Any] else { return }
             let blocks = message["content"] as? [[String: Any]]
             if type == "user" {
                 // Tool results are part of the turn; anything else starts a new one.
-                if let blocks, !blocks.isEmpty, blocks.allSatisfy({ $0["type"] as? String == "tool_result" }) { continue }
+                if let blocks, !blocks.isEmpty, blocks.allSatisfy({ $0["type"] as? String == "tool_result" }) { return }
                 state = .working
                 replyID = nil
                 replyText = []
-                automatic = Self.isAutomatic(obj)
-                continue
+                automatic = SessionTranscript.isAutomatic(obj)
+                return
             }
             let id = message["id"] as? String ?? obj["uuid"] as? String ?? ""
             if id != replyID { replyID = id; replyText = [] }
@@ -56,7 +60,6 @@ public enum SessionTranscript {
                 state = .working
             }
         }
-        return (title, state, automatic)
     }
 
     /// A prompt that came from the session's own machinery, not from you.

@@ -430,6 +430,11 @@ private struct AutoReadTab: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
+                Toggle("Voice conversations can send to the chat open in Claude", isOn: $settings.talkSends)
+                Text("In a conversation (\(settings.shortcuts[.talk].map(HotKeys.describe) ?? "its shortcut")), ask for something to be built, changed or run, and Earshot sends your own words to the one Claude chat on screen, then reads you its answer. It says the chat's name first, and talking over that cancels it. Anything that sounds like deleting, pushing, sending or paying waits until you type yes. Claude's own permission questions stay on screen. Switching it on counts from the next conversation, switching it off at once.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
                 Toggle("Offer a summary of long Claude replies", isOn: $settings.summarizeReplies)
                 Text("When you tap a long reply in Claude, a Summarize button shows at the top right of the window. Claude Haiku writes it through the claude command on this Mac (your own plan, about 1,500 tokens each). Every number, version and file name in it is checked against the reply; if one doesn't match, the whole reply is read instead. Read all goes back to the full reply.")
                     .font(.caption).foregroundStyle(.secondary)
