@@ -18,6 +18,7 @@ import Foundation
 /// - `E` reading (JSON): `{"state":"idle"|"preparing"|"speaking"|"paused"}`.
 /// - `D` desktop (JSON): `{"at":…,"count":…}`: the one showing, from 0 at the left. Count 0: not known.
 ///
+/// - `B` backlight (JSON): `{"exposed":…}`: a screen at the Mac still shows the picture although the phone asked for dark.
 /// - `R` room (JSON): `{"camera":…,"mic":…,"n":…,"stops":…}`; `n` is the request it answers, `stops`
 ///   goes up when the camera and microphone are turned off on the Mac. Each is `off`, `ask` (macOS is asking on the Mac's
 ///   screen), `starting`, `on`, `denied` or `none` (no such device).
@@ -31,6 +32,7 @@ import Foundation
 /// - `K` ask to be allowed (JSON): `{"key":…}`: 32 random bytes the phone keeps.
 /// - `I` input (JSON, see PhoneInput): only once control is on.
 /// - `Q` Fast mode (JSON): `{"fast":…,"size":"medium"|"small"}`: only once control is on.
+/// - `B` backlight (JSON): `{"dark":true|false}`: the laptop's own screen dark; only once control is on.
 /// - `R` room (JSON): `{"camera":true|false,"mic":true|false,"n":…,"stops":…}`: only once control is
 ///   on. Refused with an old `stops`: sent before the phone knew it was turned off on the Mac.
 /// - `Y` a camera picture arrived (empty): the Mac sends no other before that.

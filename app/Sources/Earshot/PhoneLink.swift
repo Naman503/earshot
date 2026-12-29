@@ -40,6 +40,8 @@ final class PhoneLink {
         var room = Set<RoomCapture.Part>()   // what it has switched on
         var roomRequest = 0                  // the last one's number, echoed in the answers
         var pictureOnTheWay = false
+        /// It wants the laptop's own screen dark.
+        var dark = false
         var heardAt = ProcessInfo.processInfo.systemUptime
         init(_ c: NWConnection, ip: String) { connection = c; self.ip = ip }
     }
@@ -95,6 +97,12 @@ final class PhoneLink {
             self.queue.async { self.broadcast(PhoneLinkWire.json("Z", ["screenW": s.width, "screenH": s.height])) }
         }
         FastMode.restoreFade()
+        DarkScreen.restore()
+        DarkScreen.onExposed = { on in
+            self.queue.async {
+                for c in self.clients.values where c.control && c.dark { self.send(PhoneLinkWire.json("B", ["exposed": on]), to: c) }
+            }
+        }
         startRoom()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
                                                           object: nil, queue: .main) { [weak self] _ in
@@ -382,6 +390,15 @@ final class PhoneLink {
                 FastMode.set(on ? size : nil)
                 self.queue.async { self.tellControl(client) }
             }
+        case "B":
+            guard client.control, let dark = obj["dark"] as? Bool else { return }
+            client.dark = dark
+            let any = clients.values.contains { $0.control && $0.dark }
+            DispatchQueue.main.async {
+                DarkScreen.set(any)
+                let exposed = DarkScreen.exposed
+                self.queue.async { self.send(PhoneLinkWire.json("B", ["exposed": exposed]), to: client) }
+            }
         case "R":
             guard client.control, let camera = obj["camera"] as? Bool, let mic = obj["mic"] as? Bool else { return }
             client.roomRequest = obj["n"] as? Int ?? 0
@@ -477,6 +494,12 @@ final class PhoneLink {
         guard client.control else { return }
         client.control = false
         client.room = []
+        if client.dark {
+            client.dark = false
+            if !clients.values.contains(where: { $0.control && $0.dark }) {
+                DispatchQueue.main.async { DarkScreen.endSoon() }
+            }
+        }
         PhoneControl.shared.releaseAll()
         updateRoom()
     }
@@ -537,6 +560,7 @@ final class PhoneLink {
     func forgetPhones() {
         PhoneKeys.forgetAll()
         FastMode.set(nil)
+        DarkScreen.set(false)
         queue.async {
             for c in self.clients.values where c.control {
                 self.endControl(c)

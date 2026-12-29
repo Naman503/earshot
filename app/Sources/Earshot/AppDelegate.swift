@@ -426,6 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ note: Notification) {
         FastMode.set(nil)
+        DarkScreen.set(false)
         talk.quit()
         MacSilencer.release()
         PhoneMode.teardown()

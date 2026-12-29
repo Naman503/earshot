@@ -9,6 +9,11 @@ if CommandLine.arguments.dropFirst().first == TalkTools.flag {
     exit(0)
 }
 
+// Puts the screen's brightness back should Earshot die while it holds it dark.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == DarkScreen.guardianFlag, let app = pid_t(CommandLine.arguments[2]) {
+    DarkScreen.guardBrightness(of: app)
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = AppDelegate()
