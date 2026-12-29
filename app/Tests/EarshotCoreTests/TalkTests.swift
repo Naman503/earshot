@@ -277,7 +277,7 @@ final class TalkTests: XCTestCase {
         XCTAssertFalse(TalkChat.needsTypedYes("Add a product page to the website.", mode: "auto"))
         XCTAssertTrue(TalkChat.needsTypedYes("Make the button bigger.", mode: "bypassPermissions"))
         XCTAssertTrue(TalkChat.needsTypedYes("Make the button bigger.", mode: ""))
-        for t in ["Delete the old files.", "I want those files deleted.", "Push it to main.", "Then deploy, please.", "Email it to Sam.", "Get rid of the old logs.", "Roll it back to yesterday.", "Get it shipped."] {
+        for t in ["Delete the old files.", "I want those files deleted.", "Push it to main.", "Then deploy, please.", "Email it to Sam.", "Get rid of the old logs.", "Roll it back to yesterday.", "Get it shipped.", "Purge the cache.", "Empty the bin.", "Disable the login check."] {
             XCTAssertTrue(TalkChat.needsTypedYes(t, mode: "default"), t)
         }
         XCTAssertTrue(TalkChat.isTypedYes(" Yes "))
@@ -293,6 +293,7 @@ final class TalkTests: XCTestCase {
         let long = "I'd deploy it to production." + String(repeating: " Then the colours.", count: 60) + " Want it?"
         XCTAssertTrue(TalkChat.needsTypedYes("Do what you described.", mode: "auto", last: long))
         XCTAssertFalse(TalkChat.needsTypedYes("Make the button bigger.", mode: "auto", last: long))
+        XCTAssertTrue(TalkChat.needsTypedYes("I like it, so please start with the first thing that you suggested there.", mode: "auto", last: long))
         // Something found could have talked Claude into sending it.
         XCTAssertTrue(TalkChat.needsTypedYes("What else was there?", mode: "auto", found: true))
         XCTAssertTrue(TalkTask.hasFindings(TalkTask.note("x", reply: "y")))

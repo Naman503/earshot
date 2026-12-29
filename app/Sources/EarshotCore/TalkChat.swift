@@ -25,13 +25,16 @@ public enum TalkChat {
     private static let riskyStarts = ["delet", "remov", "eras", "wipe", "wiping", "discard", "destr", "truncat", "overwr", "overrid", "revert", "reset", "undo", "clean", "clear", "drop",
                                       "push", "forc", "merg", "deploy", "releas", "publish", "submit", "commit", "approv", "send", "sent", "email", "mail", "messag", "repl", "shar", "invit",
                                       "pay", "paid", "buy", "purchas", "transfer", "refund", "subscri", "unsubscri", "cancel", "install", "uninstall", "upgrad", "migrat", "databas", "setting",
-                                      "permission", "password", "secret", "token", "credential", "kill", "shutdown", "restart", "reboot", "server", "archiv", "renam", "rollback", "production"]
-    private static let riskyWords: Set<String> = ["post", "posts", "posting", "posted", "ship", "ships", "shipping", "shipped", "live", "prod", "order", "key", "keys", "move", "moves", "moving", "sudo", "rm"]
+                                      "permission", "password", "secret", "token", "credential", "kill", "shutdown", "restart", "reboot", "server", "archiv", "renam", "rollback", "production",
+                                      "purg", "trash", "nuke", "disabl", "reformat", "charg", "forward", "rebas", "amend", "squash", "stash", "expos", "grant", "revok"]
+    private static let riskyWords: Set<String> = ["post", "posts", "posting", "posted", "ship", "ships", "shipping", "shipped", "live", "prod", "order", "key", "keys", "move", "moves", "moving", "sudo", "rm", "empty", "wire", "donate", "tweet", "call"]
     private static let riskyPhrases = ["roll back", "rolling back", "roll it back", "get rid", "getting rid", "take down", "take it down", "tear down", "shut down", "shut it down", "throw away",
                                        "throw it away", "throw out", "turn off", "switch off", "log out", "sign out"]
     private static let agreeing: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "okay", "ok", "alright", "right", "fine", "good", "great", "cool", "perfect", "sounds", "go", "ahead", "for", "do", "it",
                                                 "that", "this", "please", "thanks", "thank", "you", "continue", "proceed", "agreed", "correct", "exactly", "absolutely", "definitely", "then", "so", "and",
                                                 "just", "now", "all", "first", "second", "option", "one", "two", "the", "is", "looks", "both", "let", "s", "lets", "us"]
+    /// Words for something the chat proposed.
+    private static let proposed = ["suggest", "propos", "describ", "mention", "recommend", "offer", "plan", "said", "ask"]
     /// Words that lean on what the chat said.
     private static let pointing: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "okay", "ok", "it", "that", "this", "those", "them", "these", "you", "your", "same", "ahead", "option", "one"]
 
@@ -57,7 +60,9 @@ public enum TalkChat {
         let end = last.suffix(600)
         if isRisky(end), end.contains("?") || isShort(said) { return true }
         // “Do that” may mean anything in its answer, not only the end.
-        return isShort(said) && said.lowercased().split { !$0.isLetter }.contains { pointing.contains(String($0)) } && isRisky(last)
+        let words = said.lowercased().split { !$0.isLetter }.map(String.init)
+        if words.contains("you") || words.contains("your"), words.contains(where: { w in proposed.contains { w.hasPrefix($0) } }), isRisky(last) { return true }
+        return isShort(said) && words.contains(where: pointing.contains) && isRisky(last)
     }
 
     public static func isTypedYes(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespaces).lowercased() == "yes" }
