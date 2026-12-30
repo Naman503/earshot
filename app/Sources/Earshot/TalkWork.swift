@@ -52,9 +52,9 @@ final class TalkWork {
         onEvent?(.began(task))
         let mine = began
         _Concurrency.Task {
-            let folders = await Self.folders()
+            let folders = await Self.folders(), inside = await Self.inside(folders)
             guard now != nil, began == mine else { return }
-            guard let c = ClaudeProcess("talk work", TalkTask.arguments(folders: folders), quality: .utility) else {
+            guard let c = ClaudeProcess("talk work", TalkTask.arguments(folders: folders, inside: inside), quality: .utility) else {
                 done(.failed(task, "Claude couldn't be started"))
                 return
             }
@@ -89,6 +89,15 @@ final class TalkWork {
         onEvent?(event)
         // (The answer may have ended the conversation.)
         if now == nil, !waiting.isEmpty { run(waiting.removeFirst()) }
+    }
+
+    /// The names of the folders in each, so a project needn't be searched for.
+    private nonisolated static func inside(_ folders: [String]) async -> [String: [String]] {
+        Dictionary(uniqueKeysWithValues: folders.map { f in
+            let all = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: f), includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
+            let names = all.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }.map(\.lastPathComponent)
+            return (f, Array(names.sorted().prefix(80)))
+        })
     }
 
     /// The folders Claude Code was used in lately, newest first: the user's own projects.

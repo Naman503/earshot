@@ -35,8 +35,10 @@ public struct TalkRecord: Codable, Equatable, Identifiable, Sendable {
     /// What the work session does with one of its tools, in plain words.
     public static func step(tool: String, input: [String: Any]) -> String? {
         func s(_ key: String) -> String { String((input[key] as? String ?? "").prefix(120)) }
+        // With its folder: there are many files called README.md.
+        let file = (input["file_path"] as? String ?? "").split(separator: "/").suffix(2).joined(separator: "/")
         switch tool {
-        case "Read": return "Reading \((s("file_path") as NSString).lastPathComponent)"
+        case "Read": return "Reading \(file)"
         case "Grep": return "Searching the files for “\(s("pattern"))”"
         case "Glob": return "Looking for files like \(s("pattern"))"
         case "WebSearch": return "Searching the web for “\(s("query"))”"

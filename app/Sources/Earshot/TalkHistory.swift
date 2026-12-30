@@ -37,6 +37,8 @@ final class TalkHistory: ObservableObject {
     func add(_ kind: TalkRecord.Kind, _ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        // The same step again says nothing new.
+        if kind == .step, now.suffix(4).contains(where: { $0.kind == .step && $0.text == text }) { return }
         let r = TalkRecord(kind, text)
         now.append(r)
         guard let file else { return }

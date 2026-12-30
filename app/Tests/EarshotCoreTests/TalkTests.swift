@@ -335,10 +335,22 @@ final class TalkTests: XCTestCase {
 
     func testStepsAreInPlainWords() {
         func event(_ tool: String, _ input: String) -> TalkWire.Event { TalkWire.event(Data(#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"\#(tool)","input":\#(input)}]}}"#.utf8)) }
-        XCTAssertEqual(event("Read", #"{"file_path":"/a/b/ci.yml"}"#), .step("Reading ci.yml"))
+        XCTAssertEqual(event("Read", #"{"file_path":"/a/b/ci.yml"}"#), .step("Reading b/ci.yml"))
+        XCTAssertEqual(TalkRecord.step(tool: "Read", input: ["file_path": "/" + String(repeating: "long/", count: 40) + "package.json"]), "Reading long/package.json")
         XCTAssertEqual(event("WebSearch", #"{"query":"rain"}"#), .step("Searching the web for “rain”"))
         XCTAssertEqual(event("Other", "{}"), .other)
         XCTAssertEqual(event("mcp__earshot__hand_off", "{}"), .tool("hand_off"))
         XCTAssertEqual(TalkTask.shown("**All** fine.\nSpoken summary: Yes."), "All fine.\nIn short: Yes.")
+    }
+
+    func testShortCommandsEndingInThatAreWhole() {
+        XCTAssertTrue(TalkTask.isStop("Cancell that."))
+        XCTAssertEqual(SpokenTurn("What's that?"), .say)
+        XCTAssertEqual(SpokenTurn("I was thinking about that"), .unfinished)
+    }
+
+    func testTheWorkSessionKnowsWhatsInTheFolders() {
+        let all = TalkTask.arguments(folders: ["/a", "/b"], inside: ["/a": ["Dusk", "Hub"], "/b": []]).joined(separator: "\n")
+        XCTAssertTrue(all.contains("- /a (in it: Dusk, Hub)") && all.contains("- /b\n"))
     }
 }
