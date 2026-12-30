@@ -323,4 +323,22 @@ final class TalkTests: XCTestCase {
         XCTAssertFalse(tools(false).contains("send_to_chat") || TalkWire.arguments(executable: "/x").joined().contains("send_to_chat"))
         XCTAssertTrue(tools(true).contains("send_to_chat") && TalkWire.arguments(executable: "/x", chat: true).joined().contains("mcp__earshot__send_to_chat"))
     }
+
+    // MARK: What's shown
+
+    func testAConversationIsReadBackAsItWasKept() {
+        let said = [TalkRecord(.you, "Line one\nand two", time: Date(timeIntervalSince1970: 1000)), TalkRecord(.found, "“Quoted” – नमस्ते", time: Date(timeIntervalSince1970: 1001))]
+        let file = said.reduce(Data()) { $0 + $1.line }
+        XCTAssertEqual(TalkRecord.read(file), said)
+        XCTAssertEqual(TalkRecord.read(file.dropLast(5)), [said[0]])
+    }
+
+    func testStepsAreInPlainWords() {
+        func event(_ tool: String, _ input: String) -> TalkWire.Event { TalkWire.event(Data(#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"\#(tool)","input":\#(input)}]}}"#.utf8)) }
+        XCTAssertEqual(event("Read", #"{"file_path":"/a/b/ci.yml"}"#), .step("Reading ci.yml"))
+        XCTAssertEqual(event("WebSearch", #"{"query":"rain"}"#), .step("Searching the web for “rain”"))
+        XCTAssertEqual(event("Other", "{}"), .other)
+        XCTAssertEqual(event("mcp__earshot__hand_off", "{}"), .tool("hand_off"))
+        XCTAssertEqual(TalkTask.shown("**All** fine.\nSpoken summary: Yes."), "All fine.\nIn short: Yes.")
+    }
 }

@@ -6,7 +6,7 @@ import Foundation
 @MainActor
 final class TalkWork {
     struct Task { let words: String, message: String }
-    enum Event { case finished(Task, reply: String), failed(Task, String), paidUsage }
+    enum Event { case began(Task), step(String), finished(Task, reply: String), failed(Task, String), paidUsage }
     var onEvent: ((Event) -> Void)?
 
     private var claude: ClaudeProcess?
@@ -49,6 +49,7 @@ final class TalkWork {
     private func run(_ task: Task) {
         now = task
         began = Date()
+        onEvent?(.began(task))
         let mine = began
         _Concurrency.Task {
             let folders = await Self.folders()
@@ -61,6 +62,7 @@ final class TalkWork {
             Log.write("talk work: \(Log.quote(task.words, 120)), \(folders.count) folders")
             c.onEvent = { [weak self] e in
                 switch e {
+                case .step(let what): self?.onEvent?(.step(what))
                 case .account: self?.claude?.write(TalkWire.user(task.message))
                 case .ended(let error, let reply):
                     guard let self else { return }

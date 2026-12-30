@@ -713,6 +713,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         add(menu, talk.isOn ? "End the voice conversation" : "Talk with Claude", .talk)
+        let talks = NSMenuItem(title: "Past voice conversations…", action: #selector(openTalks), keyEquivalent: "")
+        talks.target = self
+        menu.addItem(talks)
         add(menu, "Read under the pointer", .smartRead)
         add(menu, "Read the clipboard", .clipboard)
         add(menu, "Summarize this page", .summarize)
@@ -978,6 +981,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openSettingsMenu() { openSettings(tab: .howTo) }
     @objc private func openInsights() { openSettings(tab: .insights) }
     @objc func openSettingsFromMenu(_ sender: Any?) { openSettings(tab: .howTo) }
+
+    private var talksWindow: NSWindow?
+    @objc private func openTalks() {
+        talk.history.refresh()
+        if talksWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 520), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            w.title = "Voice conversations"
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: TalkHistoryView(history: talk.history))
+            w.contentMinSize = NSSize(width: 560, height: 320)
+            w.setContentSize(NSSize(width: 720, height: 520))
+            w.center()
+            talksWindow = w
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        talksWindow?.makeKeyAndOrderFront(nil)
+    }
 
     private var settingsRoot: some View {
         SettingsView()
@@ -1675,8 +1695,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 waitForEngine { self.talk.runTest(value) }
             case "--talk-shot":
                 talk.saveShots(to: URL(fileURLWithPath: value))
+                talk.history.waitUntilKept()
+                talk.history.refresh()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    self.saveShot(of: TalkHistoryView(history: self.talk.history), size: NSSize(width: 720, height: 520), to: value + "/talk-history.png")
+                }
                 ChatConfirm.save(to: URL(fileURLWithPath: value).appendingPathComponent("talk-confirm.png"))
-                exit(0)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { exit(0) }
             case "--one-line-test":
                 // Muted: one short line on a closed output. The voice is often
                 // ready before the earbuds are open; the line must still play.

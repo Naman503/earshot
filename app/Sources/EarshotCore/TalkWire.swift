@@ -10,6 +10,8 @@ public enum TalkWire {
         case text(String)
         /// Claude used one of its tools (`TalkTools`).
         case tool(String)
+        /// The work session looks at something, in plain words.
+        case step(String)
         /// The turn is over; `error`: what went wrong, if it did.
         case ended(error: String?, reply: String)
         /// Past the plan's limits, on paid extra usage.
@@ -96,8 +98,9 @@ public enum TalkWire {
             return .text(text)
         case "assistant":
             let parts = (o["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
-            let tool = parts.first { $0["type"] as? String == "tool_use" }?["name"] as? String
-            return [TalkTools.handOff, TalkTools.stop, TalkTools.chat].first { TalkTools.full($0) == tool }.map { .tool($0) } ?? .other
+            let use = parts.first { $0["type"] as? String == "tool_use" }, tool = use?["name"] as? String ?? ""
+            if let own = [TalkTools.handOff, TalkTools.stop, TalkTools.chat].first(where: { TalkTools.full($0) == tool }) { return .tool(own) }
+            return TalkRecord.step(tool: tool, input: use?["input"] as? [String: Any] ?? [:]).map { .step($0) } ?? .other
         case "result":
             let reply = o["result"] as? String ?? ""
             guard o["is_error"] as? Bool == true else { return .ended(error: nil, reply: reply) }

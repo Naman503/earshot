@@ -14,8 +14,9 @@ final class TalkMode {
     var canHush: Bool { flow.phase == .speaking || flow.phase == .thinking || outgoing != nil }
 
     private let reader: Reader, audio: AudioOutput, kokoro: KokoroEngine, settings: Settings
-    private let voice: TalkVoice, brain = TalkBrain(), work = TalkWork(), pill = TalkPill(), confirm = ChatConfirm()
+    private let voice: TalkVoice, brain = TalkBrain(), work = TalkWork(), pill: TalkPill, confirm = ChatConfirm()
     private let summarizer: ReplySummarizer
+    let history = TalkHistory()
     private var source: TalkSource?, ears: TalkHearing?
     private var flow = TalkFlow(), cutter = SentenceCutter()
     /// Goes up when a conversation starts or ends, so nothing late from an earlier one counts.
@@ -27,7 +28,7 @@ final class TalkMode {
     /// The call so far, for the work session.
     private var lines: [TalkTask.Line] = [], reply = ""
     /// `heard`: once it was read to its end, without a word from the user.
-    private struct News { var sentences: [String]; var note: String; var heard: (() -> Void)? }
+    private struct News { var sentences: [String]; var note: String; var isShown = false; var heard: (() -> Void)? }
     /// Words on their way to a chat, until they're sent. Any word from the user before that cancels it.
     private struct Outgoing {
         let id = UUID(), words: String, before: [String], found: Bool, ticket = ChatBox.Ticket()
@@ -70,6 +71,7 @@ final class TalkMode {
         self.audio = audio
         self.kokoro = kokoro
         self.settings = settings
+        pill = TalkPill(history: history, settings: settings)
         voice = TalkVoice(reader: reader, audio: audio, kokoro: kokoro, settings: settings)
         voice.onPlayed = { [weak self] in
             self?.lastActive = Date()
@@ -137,6 +139,7 @@ final class TalkMode {
         cutNews = false
         cutVoice = false
         lastActive = Date()
+        history.begin()
         reader.beginTalk()
         guard voice.begin() else { end("Connect headphones to talk"); return }
         brain.chat = settings.talkSends || testSends
@@ -174,6 +177,8 @@ final class TalkMode {
     func end(_ why: String? = nil, call: Bool = false) {
         guard isOn else { return }
         isOn = false
+        noteReply()
+        if let why { history.add(.step, why) }
         talkID += 1
         waits += 1
         source?.stop()
@@ -191,6 +196,7 @@ final class TalkMode {
         newsTimer = nil
         news = []
         lines = []
+        history.refresh()
         voice.end()
         reader.endTalk(resumeMedia: !call)
         idleTimer?.invalidate()
@@ -308,6 +314,7 @@ final class TalkMode {
         switch e {
         case .text(let more):
             reply += more
+            history.live = reply
             cutter.add(more).forEach(sentence)
         case .tool(TalkTools.handOff): handOver()
         case .tool(TalkTools.chat): sendToChat()
@@ -335,8 +342,12 @@ final class TalkMode {
     private func noPlan() { end("Talking needs Claude signed in with a plan that isn't used up") }
 
     private func noteReply() {
-        if !reply.isEmpty { lines.append(.init(.claude, reply)) }
+        if !reply.isEmpty {
+            lines.append(.init(.claude, reply))
+            history.add(.claude, reply)
+        }
         reply = ""
+        history.live = ""
         lines = lines.suffix(12)
     }
 
@@ -376,7 +387,10 @@ final class TalkMode {
         case .finished(let task, let reply):
             let sentences = TalkTask.spoken(reply)
             Log.write("talk work: says \(Log.quote(sentences.joined(separator: " "), 400))")
-            tell(sentences.isEmpty ? ["The task is done, but it came back empty."] : sentences, note: TalkTask.note(task.words, reply: reply))
+            history.add(.found, TalkTask.shown(reply))
+            tell(sentences.isEmpty ? ["The task is done, but it came back empty."] : sentences, note: TalkTask.note(task.words, reply: reply), isShown: !sentences.isEmpty)
+        case .began: history.add(.step, "A second Claude is looking; it can only read")
+        case .step(let what): history.add(.step, what)
         case .failed(let task, let why):
             tell(["That task didn't work out: \(why.prefix(120))."], note: "[The work session's task “\(task.words.prefix(200))” failed.]\n")
         case .paidUsage: noPlan()
@@ -499,7 +513,9 @@ final class TalkMode {
             short = TalkTask.spoken(s.text, most: 5)
         }
         guard call == talkID else { return }
-        tell(["\(name) answered."] + short, note: TalkTask.note(words, reply: reply, by: "chat on screen"))
+        history.add(.step, "\(name) answered")
+        history.add(.found, TalkTask.shown(reply))
+        tell(["\(name) answered."] + short, note: TalkTask.note(words, reply: reply, by: "chat on screen"), isShown: true)
     }
 
     /// `out`: it could still be sent later (“try again”), so those words count as said before.
@@ -533,9 +549,9 @@ final class TalkMode {
     }
 
     /// Said once there's a pause, so it never talks over anyone.
-    private func tell(_ sentences: [String], note: String, heard: (() -> Void)? = nil) {
+    private func tell(_ sentences: [String], note: String, isShown: Bool = false, heard: (() -> Void)? = nil) {
         guard isOn, !hangingUp else { return }
-        news.append(News(sentences: sentences, note: note, heard: heard))
+        news.append(News(sentences: sentences, note: note, isShown: isShown, heard: heard))
         guard newsTimer == nil else { return }
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -551,6 +567,7 @@ final class TalkMode {
                 self.turn = nil
                 self.line = first.sentences.joined(separator: " ")
                 self.lines.append(.init(.work, self.line))
+                if !first.isShown { self.history.add(.step, self.line) }
                 self.take(.announce(first.sentences, note: first.note))
             }
         }
@@ -592,6 +609,7 @@ final class TalkMode {
             lastActive = Date()
             // The words alone, without the app's own notes.
             lines.append(.init(.user, flow.lastSaid))
+            history.add(.you, flow.lastSaid)
             if !current.isEmpty { earlier = (earlier + [current]).suffix(4) }
             current = flow.lastSaid
             if calledBack { callingBack = true } else if callingBack { earlier = []; callingBack = false }
@@ -682,6 +700,8 @@ final class TalkMode {
             ChatBox.place = .init(bundle: "com.google.chrome.for.testing", host: nil, records: root.appendingPathComponent("records"), transcripts: root.appendingPathComponent("transcripts"))
             testSends = true
         }
+        // "keep:<folder>": keeps the conversation there.
+        if let folder = script.components(separatedBy: "|").first(where: { $0.hasPrefix("keep:") })?.dropFirst(5) { history.folder = URL(fileURLWithPath: String(folder)) }
         begin()
         Task {
             func until(_ limit: Double, _ done: () -> Bool) async -> Bool {
@@ -705,6 +725,7 @@ final class TalkMode {
                 case "untilnews": if !(await until(240) { self.work.now == nil && self.flow.phase == .speaking }) { Log.write("talk-test: NEVER any news") }
                 case "do": if let action = ReadAction(rawValue: value) { AppDelegate.shared.perform(action) }
                 case "typeyes": confirm.close(true)
+                case "deleteall": history.deleteAll()
                 case "stopreader": reader.stop()
                 case "killclaude": brain.testKill()
                 case "end": end()
@@ -718,6 +739,16 @@ final class TalkMode {
     }
 
     func saveShots(to folder: URL) {
+        history.folder = folder.appendingPathComponent("conversations")
+        history.begin()
+        history.add(.you, "What's going on with the build?")
+        history.add(.claude, "I'll have someone look.")
+        history.add(.step, "Looking into: what's going on with the build")
+        history.add(.step, "Reading ci.yml")
+        history.add(.step, "Searching the files for “swift build”")
+        history.add(.found, "The last build passed. It took four minutes.\n\nIn short: everything is fine.")
+        history.add(.you, "Good. And what's the difference between a thread and a process?")
+        history.live = "A process has its own memory. Threads share"
         for (phase, text) in [(TalkFlow.Phase.listening, "Listening"), (.hearing, "Can you check why the build is failing on the"),
                               (.thinking, "Can you check why the build is failing on the dev branch, and tell me what I should do about it before the release?"),
                               (.speaking, "What's the difference between a thread and a process?")] {

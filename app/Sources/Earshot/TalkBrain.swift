@@ -108,7 +108,7 @@ final class TalkBrain {
                 Log.write("talk: claude error: \(Log.quote(error, 120))")
                 onEvent?(.failed(error))
             } else { onEvent?(.ended) }
-        case .started, .paidUsage, .other: break
+        case .started, .paidUsage, .step, .other: break
         }
     }
 }

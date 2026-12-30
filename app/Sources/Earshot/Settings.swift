@@ -141,6 +141,8 @@ final class Settings: ObservableObject {
     @Published var readShortInFull: Bool { didSet { save("readShortInFull", readShortInFull) } }
     @Published var summarizeLong: Bool { didSet { save("summarizeLong", summarizeLong) } }
     /// Offer a Haiku summary (the Summarize pill) when you tap a long Claude reply.
+    /// The words of a voice conversation show under its bar.
+    @Published var talkShows: Bool { didSet { save("talkShows", talkShows) } }
     /// Voice conversations may send what you ask for to the Claude chat on screen. Off until switched on.
     @Published var talkSends: Bool { didSet { save("talkSends", talkSends) } }
     @Published var summarizeReplies: Bool { didSet { save("summarizeReplies", summarizeReplies) } }
@@ -275,6 +277,7 @@ final class Settings: ObservableObject {
         knownApps = d.stringArray(forKey: "knownApps") ?? []
         readShortInFull = d.object(forKey: "readShortInFull") as? Bool ?? true
         summarizeLong = d.object(forKey: "summarizeLong") as? Bool ?? true
+        talkShows = d.object(forKey: "talkShows") as? Bool ?? true
         talkSends = d.object(forKey: "talkSends") as? Bool ?? false
         summarizeReplies = d.object(forKey: "summarizeReplies") as? Bool ?? true
         tapAnswersPrompt = d.object(forKey: "tapAnswersPrompt") as? Bool ?? true

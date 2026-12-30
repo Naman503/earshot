@@ -30,7 +30,7 @@ final class ChatConfirm {
         panel = p
         if !AppDelegate.isSecondCopy {
             let area = NSScreen.main?.visibleFrame ?? .zero
-            p.setFrameOrigin(NSPoint(x: area.maxX - 354, y: area.maxY - TalkPill.size.height - 18 - 210))
+            p.setFrameOrigin(NSPoint(x: area.maxX - 354, y: area.maxY - TalkPill.height - 18 - 210))
             p.orderFrontRegardless()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { [weak self] in if self?.asked == mine { self?.close(false) } }

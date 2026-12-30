@@ -93,6 +93,11 @@ public enum TalkTask {
         return (call.isEmpty ? "" : "The call just before this:\n\(call)\n\n") + "What the user asked for, in their exact words:\n\(words)"
     }
 
+    /// The whole reply, to be read on screen.
+    public static func shown(_ reply: String) -> String {
+        reply.replacingOccurrences(of: marker, with: "In short:", options: .caseInsensitive).filter { !"*`#".contains($0) }
+    }
+
     /// At most three sentences to read aloud.
     public static func spoken(_ reply: String, most: Int = 3) -> [String] {
         let part = reply.range(of: marker, options: [.caseInsensitive, .backwards]).map { String(reply[$0.upperBound...]) } ?? reply
