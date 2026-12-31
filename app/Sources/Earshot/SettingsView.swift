@@ -430,8 +430,8 @@ private struct AutoReadTab: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                Toggle("Voice conversations can send to the chat open in Claude", isOn: $settings.talkSends)
-                Text("In a conversation (\(settings.shortcuts[.talk].map(HotKeys.describe) ?? "its shortcut")), ask for something to be built, changed or run, and Earshot sends your own words to the one Claude chat on screen, then reads you its answer. It says the chat's name first, and talking over that cancels it. Anything that sounds like deleting, pushing, sending or paying waits until you type yes. Claude's own permission questions stay on screen. Switching it on counts from the next conversation, switching it off at once.")
+                Toggle("Voice conversations can message and open Claude sessions", isOn: $settings.talkSends)
+                Text("In a conversation (\(settings.shortcuts[.talk].map(HotKeys.describe) ?? "its shortcut")), ask what's running, tell any of your sessions something, or have a new one opened in a project. Your own words go along, as you. The name is said first, and talking over that cancels it. A session in the Claude app is brought to the front for it. Your spoken yes counts, also for what a session opened by voice asks; if it could do harm you're asked first. Money, passwords, deleting a lot and commands too long to read out need the Return key. Switching it on counts from the next conversation, switching it off at once.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {

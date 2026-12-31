@@ -4,18 +4,21 @@ import Foundation
 /// "yes": Earshot sees the call itself in what Claude writes, and does the work.
 public enum TalkTools {
     public static let server = "earshot", flag = "--talk-tools"
-    public static let handOff = "hand_off", stop = "stop_task", chat = "send_to_chat"
-    /// After `flag`, when there's a chat to send to.
-    public static let withChat = "chat"
+    public static let handOff = "hand_off", stop = "stop_task"
+    /// Only when it may send: the user's other sessions.
+    public static let list = "list_sessions", look = "look_at_session", chat = "tell_session", new = "new_session"
+    static let own = [handOff, stop], sessions = [list, look, chat, new]
     static func full(_ tool: String) -> String { "mcp__\(server)__\(tool)" }
 
     /// `claude` starts the server by itself: this app again, as a plain command.
-    static func config(executable: String, chat: Bool) -> String {
-        json(["mcpServers": [server: ["command": executable, "args": chat ? [flag, withChat] : [flag]]]])
+    static func config(executable: String, place: TalkSessions.Place?) -> String {
+        json(["mcpServers": [server: ["command": executable, "args": [flag] + (place?.arguments ?? [])]]])
     }
 
     /// The answer to one line from `claude`; nil: none is expected.
-    public static func reply(to line: Data, chat: Bool = false) -> Data? {
+    /// `arguments`: what came after `flag`.
+    public static func reply(to line: Data, arguments: [String] = []) -> Data? {
+        let place = TalkSessions.Place(arguments: arguments)
         guard let o = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let id = o["id"], let method = o["method"] as? String else { return nil }
         let params = o["params"] as? [String: Any]
         let result: [String: Any]
@@ -29,18 +32,32 @@ public enum TalkTools {
             result = ["tools": [
                 ["name": handOff, "inputSchema": none,
                  "description": "Pass what the user just asked for to the work session, in their exact words together with the last few turns of this call. Returns at once; the result is read to the user later."],
-                ["name": stop, "inputSchema": none, "description": "Stop the work session's task, and any that wait."],
-            ] + (chat ? [
-                ["name": Self.chat, "inputSchema": none,
-                 "description": "Send what the user just asked for, in their exact words, to the Claude chat open on their screen, which can change things. The app checks the chat, says its name aloud and sends it; the chat's answer is read to the user later."],
-            ] : [])]
+                ["name": stop, "inputSchema": place == nil ? none : one("session", "Empty: the work session's task. Or the project or key of a session opened by voice that's working."), "description": "Stop the work session's task, and any that wait; or one session opened by voice."],
+            ] + (place == nil ? [] : [
+                ["name": list, "inputSchema": none, "description": "The user's Claude sessions of the last two weeks: a short key, name, folder, whether each is working or done."],
+                ["name": look, "inputSchema": one("session", "The session's key from \(list)."), "description": "The last answer of one session, to say how far it is. Doesn't disturb it."],
+                ["name": Self.chat, "inputSchema": one("session", "The session's key from \(list). Empty: the chat open on their screen."),
+                 "description": "Send what the user just said, in their exact words and as them, to one of their sessions, which can change things. Also their answer to something it asked. The app says the name aloud and sends it; the session's answer is read to the user later."],
+                ["name": new, "inputSchema": one("project", "The project's name from the list you were given. Empty: the user named none."),
+                 "description": "Open a new session in a project and give it what the user just asked for, in their exact words. It can change files and run commands. It asks the user aloud before anything it isn't allowed to do, and its answer is read to them later."],
+            ])]
         case "tools/call":
-            let known = ([handOff, stop] + (chat ? [Self.chat] : [])).contains(params?["name"] as? String)
-            result = ["content": [["type": "text", "text": known ? "Done." : "No such tool."]], "isError": !known]
+            let name = params?["name"] as? String ?? "", known = (own + (place == nil ? [] : sessions)).contains(name)
+            var text = known ? "Done." : "No such tool."
+            if let place, name == list || name == look {
+                let all = TalkSessions.list(place)
+                let key = (params?["arguments"] as? [String: Any])?["session"] as? String ?? ""
+                text = name == list ? TalkSessions.described(all) : TalkSessions.find(key, in: all).map { TalkSessions.detail($0) } ?? "There's no session with that key. Call \(list)."
+            } else if known, name == Self.chat || name == new { text = "The app is checking it and says itself what happens. It isn't sent yet." }
+            result = ["content": [["type": "text", "text": text]], "isError": !known]
         default:
             result = [:]
         }
         return Data(json(["jsonrpc": "2.0", "id": id, "result": result]).utf8) + Data([0x0A])
+    }
+
+    private static func one(_ name: String, _ what: String) -> [String: Any] {
+        ["type": "object", "properties": [name: ["type": "string", "description": what]], "required": [name]]
     }
 
     static func json(_ object: [String: Any]) -> String {
@@ -64,10 +81,12 @@ public enum TalkTask {
 
     /// Only what looks like a project's name: a folder can be called anything, also a sentence with orders in it.
     private static func names(_ all: [String]) -> String {
-        let fine = all.filter { n in
-            n.count <= 40 && n.split(separator: " ").count <= 4 && n.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || " ._-".unicodeScalars.contains($0) }
-        }
+        let fine = all.filter(isName)
         return fine.isEmpty ? "" : " (folders in it, only names: \(fine.joined(separator: ", ")))"
+    }
+
+    static func isName(_ n: String) -> Bool {
+        !n.isEmpty && n.count <= 40 && n.split(separator: " ").count <= 4 && n.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || " ._-".unicodeScalars.contains($0) }
     }
 
     static func instructions(folders: [String], inside: [String: [String]] = [:]) -> String {

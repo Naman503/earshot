@@ -2,14 +2,36 @@ import AppKit
 import EarshotCore
 import SwiftUI
 
-/// Asks for a typed yes before a spoken request that could do lasting harm goes to a chat.
-/// It never takes the keyboard by itself: the user clicks into it.
+/// Asks for the Return key before something that costs money, touches passwords or deletes
+/// a lot. Return works as soon as the user isn't typing somewhere else.
 @MainActor
 final class ChatConfirm {
-    private final class Panel: NSPanel { override var canBecomeKey: Bool { true } }
+    /// Return counts only when it's pressed by itself: not as the end of something being typed.
+    private final class Panel: NSPanel {
+        var armed = Date.distantFuture
+        override var canBecomeKey: Bool { true }
+        override func becomeKey() {
+            super.becomeKey()
+            armed = Date().addingTimeInterval(1)
+        }
+        override func sendEvent(_ event: NSEvent) {
+            if event.type == .keyDown {
+                let isReturn = event.keyCode == 36 || event.keyCode == 76
+                guard isReturn, !event.isARepeat, Date() >= armed else {
+                    armed = Date().addingTimeInterval(2)
+                    return
+                }
+            }
+            super.sendEvent(event)
+        }
+        // (Return arrives as a key equivalent, too.)
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            Date() >= armed && !event.isARepeat ? super.performKeyEquivalent(with: event) : true
+        }
+    }
     private var panel: Panel?
     private var answer: ((Bool) -> Void)?
-    private static let patience: TimeInterval = 90
+    private static let patience: TimeInterval = 180
     private var asked = 0
 
     func ask(_ text: String, title: String, _ then: @escaping (Bool) -> Void) {
@@ -32,8 +54,20 @@ final class ChatConfirm {
             let area = NSScreen.main?.visibleFrame ?? .zero
             p.setFrameOrigin(NSPoint(x: area.maxX - 354, y: area.maxY - TalkPill.height - 18 - 210))
             p.orderFrontRegardless()
+            takeKeys(mine)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { [weak self] in if self?.asked == mine { self?.close(false) } }
+    }
+
+    /// Not while they're typing: a Return meant for something else must not land here.
+    private func takeKeys(_ mine: Int) {
+        guard asked == mine, let panel, !panel.isKeyWindow else { return }
+        let quiet = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        guard quiet > 3 else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.takeKeys(mine) }
+            return
+        }
+        panel.makeKey()
     }
 
     var isAsking: Bool { answer != nil }
@@ -48,7 +82,7 @@ final class ChatConfirm {
 
     #if TEST_COMMANDS
     static func save(to url: URL) {
-        let v = NSHostingView(rootView: ChatConfirmView(text: "Delete the old migration files and push it to production.", title: "Platform: clean up the database") { _ in })
+        let v = NSHostingView(rootView: ChatConfirmView(text: "Pay the hosting invoice with the card on file.", title: "Platform: hosting") { _ in })
         v.frame = NSRect(x: 0, y: 0, width: 340, height: 210)
         v.layoutSubtreeIfNeeded()
         guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
@@ -61,17 +95,17 @@ final class ChatConfirm {
 private struct ChatConfirmView: View {
     let text: String, title: String
     let done: (Bool) -> Void
-    @State private var typed = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Send this to “\(title)”?").font(.system(size: 13, weight: .semibold)).lineLimit(2)
-            ScrollView { Text(text).font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading) }
+            Text("Allow this in “\(title)”?").font(.system(size: 13, weight: .semibold)).lineLimit(2)
+            ScrollView { Text(text).font(.system(size: 12)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                 .frame(maxHeight: .infinity)
-            Text("It could change something for good. Type yes and press Return.").font(.system(size: 11)).foregroundStyle(.secondary)
+            Text("Press Return to allow it, or say no.").font(.system(size: 11)).foregroundStyle(.secondary)
             HStack {
-                TextField("Type yes here", text: $typed).textFieldStyle(.roundedBorder).onSubmit { if TalkChat.isTypedYes(typed) { done(true) } }
-                Button("Don't send") { done(false) }
+                Spacer()
+                Button("Don't") { done(false) }
+                Button("Allow") { done(true) }.keyboardShortcut(.defaultAction)
             }
         }
         .padding(14)

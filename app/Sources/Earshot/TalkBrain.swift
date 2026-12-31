@@ -2,14 +2,14 @@ import EarshotCore
 import Foundation
 
 /// Claude for a voice conversation: one `claude` process kept warm for the whole call.
-/// It saves nothing, and its only tools hand a task over and stop it (`TalkWork`).
+/// It saves nothing, and its only tools pass the user's words on (`TalkTools`).
 @MainActor
 final class TalkBrain {
-    enum Event { case text(String), tool(String), ended, failed(String), paidUsage }
+    enum Event { case text(String), tool(String, about: String), ended, failed(String), paidUsage }
     var onEvent: ((Event) -> Void)?
 
-    /// It may send to the chat on screen.
-    var chat = false
+    /// The user's other sessions, when it may send to them, and the projects new ones can be opened in.
+    var place: TalkSessions.Place?, projects: [String] = []
     private var claude: ClaudeProcess?
     private var writing = false, dropping = false
     /// Said, not sent yet.
@@ -22,7 +22,7 @@ final class TalkBrain {
     func start() -> Bool {
         stop()
         let me = Bundle.main.executablePath ?? CommandLine.arguments[0]
-        guard let c = ClaudeProcess("talk", TalkWire.arguments(executable: me, chat: chat), quality: .userInitiated) else { return false }
+        guard let c = ClaudeProcess("talk", TalkWire.arguments(executable: me, place: place, projects: projects), quality: .userInitiated) else { return false }
         claude = c
         c.onEvent = { [weak self] in self?.happened($0) }
         c.onExit = { [weak self] _ in self?.exited() }
@@ -97,7 +97,7 @@ final class TalkBrain {
         switch e {
         case .account: sendNext()
         case .text(let t): if writing, !dropping { onEvent?(.text(t)) }
-        case .tool(let name): if writing, !dropping { onEvent?(.tool(name)) }
+        case .tool(let name, let about): if writing, !dropping { onEvent?(.tool(name, about: about)) }
         case .ended(let error, _):
             let dropped = dropping
             writing = false
@@ -108,7 +108,7 @@ final class TalkBrain {
                 Log.write("talk: claude error: \(Log.quote(error, 120))")
                 onEvent?(.failed(error))
             } else { onEvent?(.ended) }
-        case .started, .paidUsage, .step, .other: break
+        case .started, .paidUsage, .step, .asks, .withdrawn, .other: break
         }
     }
 }

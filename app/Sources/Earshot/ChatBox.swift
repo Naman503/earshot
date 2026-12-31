@@ -36,13 +36,31 @@ enum ChatBox {
         var bundle = "com.anthropic.claudefordesktop", host: String? = "claude.ai"
         var records = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
         var transcripts = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
+        /// Brings a chat up in the app, with its id after it. nil: it can't be.
+        var link: String? = "claude://code/continue?session="
     }
     nonisolated(unsafe) static var place = Place()
 
     // MARK: Which chat
 
-    /// The one chat on screen, if it can take a message right now.
-    static func open() throws -> Chat { try look().chat }
+    /// The one chat on screen, or the one with this id, if it can take a message right now.
+    static func open(_ id: String? = nil) throws -> Chat {
+        guard let id else { return try look().chat }
+        let wanted = try record(id)
+        guard lastReply(wanted.transcript) != nil else { throw Problem("That session is still working, or waiting for something on its screen.") }
+        if let now = try? look().chat, now.id == id { return now }
+        // (An id is letters, digits, "_" and "-" only: it was checked against its record.)
+        if let link = place.link, let url = URL(string: link + id) { NSWorkspace.shared.open(url) }
+        var last: Error = Problem("I couldn't bring that session up in Claude.")
+        for _ in 0..<16 {
+            usleep(500_000)
+            do {
+                let chat = try look().chat
+                if chat.id == id { return chat }
+            } catch { last = error }
+        }
+        throw last
+    }
 
     private struct Seen { let chat: Chat, page: AXUIElement, box: AXUIElement }
 
@@ -119,6 +137,7 @@ enum ChatBox {
 
     /// What Claude itself keeps about the chat: its name, how freely it may act, its transcript.
     private static func record(_ id: String) throws -> Chat {
+        guard TalkChat.id(inPath: id) == id else { throw Problem("I can't tell which chat that is.") }
         let fm = FileManager.default
         func inside(_ u: URL) -> [URL] { (try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? [] }
         let files = inside(place.records).flatMap(inside).map { $0.appendingPathComponent("\(id).json") }.filter { fm.fileExists(atPath: $0.path) }
@@ -130,7 +149,7 @@ enum ChatBox {
               let transcript = inside(place.transcripts).map({ $0.appendingPathComponent("\(cli).jsonl") }).first(where: { fm.fileExists(atPath: $0.path) })
         else { throw Problem("I can't tell which chat that is.") }
         let modes = Set(records.map { $0["permissionMode"] as? String ?? "" })
-        // (An unknown mode always needs a typed yes.)
+        // (With an unknown mode it always asks first.)
         return Chat(id: id, title: o["title"] as? String ?? "", mode: modes.count == 1 ? modes.first ?? "" : "", transcript: transcript)
     }
 

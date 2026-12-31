@@ -1,7 +1,7 @@
 import Foundation
 
-/// What a voice conversation sends to the Claude chat open on screen, and what it may
-/// send without a typed yes.
+/// What a voice conversation sends to the Claude chat open on screen, and how sure
+/// it must be before it does.
 public enum TalkChat {
     /// The chat's own id at the end of its address (…/local_0123…).
     public static func id(inPath path: String) -> String? {
@@ -17,6 +17,12 @@ public enum TalkChat {
         guard isShort(said) else { return said }
         let earlier = before.suffix(2).map { "“\(plain($0))”" }
         return earlier.isEmpty ? said : "\(said) (Said on a voice call. Just before that I said: \(earlier.joined(separator: ", then ")))"
+    }
+
+    /// The rest of a request that seemed over (“…and then run the tests”), not a new one.
+    public static func goesOn(_ text: String) -> Bool {
+        let first = text.lowercased().split { !$0.isLetter }.first.map(String.init) ?? ""
+        return ["and", "then", "also", "plus", "with", "which", "because", "so", "have", "make", "let"].contains(first) && TalkYes(text) != .no
     }
 
     /// Too few words to say by themselves what's wanted.
@@ -48,24 +54,57 @@ public enum TalkChat {
     /// Nothing but a yes, thanks or the like.
     public static func isAgreeing(_ text: String) -> Bool { text.lowercased().split { !$0.isLetter }.allSatisfy { agreeing.contains(String($0)) } }
 
-    /// Needs a typed yes: it may do something that can't be undone, or the chat asks nobody before acting.
-    /// `last` is what the chat said last (a “go ahead” is as risky as what it answers); `found`: these words
-    /// came while Claude knows text from files or pages, which could have talked Claude into sending them.
-    public static func needsTypedYes(_ text: String, mode: String, last: String = "", found: Bool = false) -> Bool {
-        guard ["default", "plan", "acceptEdits", "auto", "dontAsk"].contains(mode) else { return true }
-        // (Without the earlier words that may go along: they're judged, too, but don't make it longer.)
-        let said = text.components(separatedBy: " (Said on a voice call.").first ?? text
-        if isRisky(text) || isAgreeing(said) { return true }
-        if found, isShort(said) { return true }
-        let end = last.suffix(600)
-        if isRisky(end), end.contains("?") || isShort(said) { return true }
-        // “Do that” may mean anything in its answer, not only the end.
-        let words = said.lowercased().split { !$0.isLetter }.map(String.init)
-        if words.contains("you") || words.contains("your"), words.contains(where: { w in proposed.contains { w.hasPrefix($0) } }), isRisky(last) { return true }
-        return isShort(said) && words.contains(where: pointing.contains) && isRisky(last)
+    /// How sure Earshot must be that the user means it.
+    public enum Check: Int, Comparable, Sendable {
+        /// Goes at once (its name is said first, and any word stops it).
+        case go
+        /// Asked once more, aloud; a spoken yes is enough.
+        case again
+        /// The Return key: money, passwords, and deleting in bulk.
+        case key
+        public static func < (a: Check, b: Check) -> Bool { a.rawValue < b.rawValue }
     }
 
-    public static func isTypedYes(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespaces).lowercased() == "yes" }
+    private static let keyStarts = ["pay", "paid", "buy", "purchas", "refund", "donat", "subscri", "invoic", "money", "bank", "password", "passwd", "passcode", "credential", "secret", "wipe", "wiping", "eras", "nuke", "truncat", "permanent", "mkfs"]
+    private static let keyPhrases = ["credit card", "debit card", "api key", "api keys", "access key", "private key", "access token", "force push", "push force", "push f", "for good", "delete everything", "delete all", "delete them all",
+                                     "remove everything", "remove all", "drop database", "drop table", "drop schema", "drop the database", "drop the table", "delete the database", "delete the repo", "delete the repository", "repo delete", "reset hard", "rm rf", "rm fr", "rm r", "clean fd", "clean fdx",
+                                     "transfer funds", "send dollars", "send rupees", "place the order", "place an order", "checkout and"]
+
+    /// The same in commands, where the flags can be anywhere.
+    private static let keyCommands = [#"\bgit\b[^|;&]*\bpush\b[^|;&]*(\s--force|\s-[a-z]*f\b|\s\+\S)"#, #"\brm\s[^|;&]*(-[a-z]*[rf]|--recursive|--force)"#, #"\bgit\b[^|;&]*\bclean\b[^|;&]*\s-"#, #"\breset\b[^|;&]*--hard"#,
+                                      #"\bdelete\s+from\b"#, #"\bdrop\s+(table|database|schema)\b"#, #"\bfind\b[^|;&]*(-delete|-exec\s+rm)"#, #"\|\s*(sudo\s+)?\S*\b(ba|z)?sh\b"#, #"\b(stripe|razorpay|paypal)\b"#,
+                                      #"\b(drop|delete|remove|wipe|reset)\b.{0,25}\b(database|repository|bucket|account)\b"#, #"\bdd\s+if="#, #"\b(terraform|pulumi)\s+destroy\b"#, #"\bkubectl\s+delete\b"#, #"\bgh\s+repo\s+delete\b"#, #"\bvolume\s+rm\b|\bprune\b"#, #"(ba|z)?sh\s+(-c\s+)?[<"']*\$?\(\s*curl"#]
+
+    /// By its words alone.
+    static func level(_ text: some StringProtocol) -> Check {
+        let words = text.lowercased().split { !$0.isLetter }.map(String.init), all = " " + words.joined(separator: " ") + " "
+        if words.contains(where: { w in keyStarts.contains { w.hasPrefix($0) } }) || keyPhrases.contains(where: { all.contains(" \($0) ") }) { return .key }
+        let line = text.lowercased()
+        if keyCommands.contains(where: { line.range(of: $0, options: .regularExpression) != nil }) { return .key }
+        return isRisky(text) ? .again : .go
+    }
+
+    /// For the user's words on their way to a chat.
+    /// `last` is what the chat said last (a “go ahead” is as risky as what it answers); `found`: these words
+    /// came while Claude knows text from files or pages, which could have talked Claude into sending them.
+    public static func check(_ text: String, mode: String, last: String = "", found: Bool = false) -> Check {
+        // (Without the earlier words that may go along: they're judged, too, but don't make it longer.)
+        let said = text.components(separatedBy: " (Said on a voice call.").first ?? text
+        var out = level(text)
+        // It asks nobody before acting, or that's unknown.
+        if !["default", "plan", "acceptEdits", "auto", "dontAsk"].contains(mode) { out = max(out, .again) }
+        if isAgreeing(said) { out = max(out, last.isEmpty ? .again : level(last.suffix(600))) }
+        if found, isShort(said) { out = max(out, .again) }
+        let end = last.suffix(600)
+        if isShort(said) { if isRisky(end) || level(end) == .key { out = max(out, level(end)) } }
+        // A long one may still be a yes to it.
+        else if end.contains("?"), level(end) != .go { out = max(out, agreeing.contains(said.lowercased().split { !$0.isLetter }.first.map(String.init) ?? "") ? level(end) : .again) }
+        // “Do that” may mean anything in its answer, not only the end.
+        let words = said.lowercased().split { !$0.isLetter }.map(String.init)
+        if words.contains("you") || words.contains("your"), words.contains(where: { w in proposed.contains { w.hasPrefix($0) } }) { out = max(out, level(last)) }
+        if isShort(said), words.contains(where: pointing.contains) { out = max(out, level(last)) }
+        return out
+    }
 
     /// On one line, with ordinary spaces: how two texts are compared, too.
     public static func plain(_ text: String) -> String {

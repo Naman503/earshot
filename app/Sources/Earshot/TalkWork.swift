@@ -92,7 +92,7 @@ final class TalkWork {
     }
 
     /// The names of the folders in each, so a project needn't be searched for.
-    private nonisolated static func inside(_ folders: [String]) async -> [String: [String]] {
+    nonisolated static func inside(_ folders: [String]) async -> [String: [String]] {
         Dictionary(uniqueKeysWithValues: folders.map { f in
             let all = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: f), includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
             let names = all.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }.map(\.lastPathComponent)
@@ -101,7 +101,7 @@ final class TalkWork {
     }
 
     /// The folders Claude Code was used in lately, newest first: the user's own projects.
-    private nonisolated static func folders() async -> [String] {
+    nonisolated static func folders() async -> [String] {
         let fm = FileManager.default, home = fm.homeDirectoryForCurrentUser
         func changed(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }
         func list(_ u: URL) -> [URL] { (try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] }

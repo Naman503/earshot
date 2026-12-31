@@ -24,7 +24,7 @@ final class ClaudeProcess {
     private static let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Earshot/talk")
 
     /// nil: it couldn't be started. `name` is for the log.
-    init?(_ name: String, _ arguments: [String], quality: QualityOfService) {
+    init?(_ name: String, _ arguments: [String], quality: QualityOfService, folder: String? = nil) {
         self.name = name
         let inPipe = Pipe(), outPipe = Pipe()
         input = inPipe.fileHandleForWriting
@@ -32,7 +32,7 @@ final class ClaudeProcess {
         try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
-        process.currentDirectoryURL = Self.folder
+        process.currentDirectoryURL = folder.map { URL(fileURLWithPath: $0) } ?? Self.folder
         process.environment = TalkWire.environment(ProcessInfo.processInfo.environment, claude: path)
         process.qualityOfService = quality
         process.standardInput = inPipe
@@ -106,6 +106,7 @@ final class ClaudeProcess {
             case .account: onPlan = true; onEvent?(event)
             case .started(let model, _):
                 if !named { named = true; Log.write("\(name): \(model)") }
+                onEvent?(event)
             default: onEvent?(event)
             }
         }
