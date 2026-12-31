@@ -74,9 +74,34 @@ final class TalkOwn {
         return gone.filter(\.isWorking).map(\.session)
     }
 
+    /// Lets go of one so the Claude app can take it over; `then` once its process is really gone.
+    /// false: it's in the middle of something.
+    func release(_ id: String, then: @escaping @MainActor () -> Void) -> Bool {
+        if let r = running[id] {
+            guard !r.isWorking else { return false }
+            stopped(r)
+        }
+        whenGone(id, then)
+        return true
+    }
+
+    /// Stopped, and maybe not gone yet.
+    private var leaving: [(id: String, claude: ClaudeProcess)] = []
+
+    private func stopped(_ r: Running) {
+        r.claude.stop()
+        running[r.session.id] = nil
+        leaving = leaving.filter(\.claude.isRunning) + [(r.session.id, r.claude)]
+    }
+
+    private func whenGone(_ id: String, _ then: @escaping @MainActor () -> Void) {
+        guard leaving.contains(where: { $0.id == id && $0.claude.isRunning }) else { then(); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.whenGone(id, then) }
+    }
+
     /// The conversation is over: those with nothing to do go; a later one picks them up again.
     private func rest() {
-        for r in running.values where !r.isWorking { r.claude.stop(); running[r.session.id] = nil }
+        for r in running.values where !r.isWorking { stopped(r) }
     }
 
     /// Now and then.

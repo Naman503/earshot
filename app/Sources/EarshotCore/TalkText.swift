@@ -73,6 +73,8 @@ public enum SpokenTurn: Equatable, Sendable {
     /// Only be quiet.
     case hush
     case hangUp
+    /// The microphone off, the conversation kept.
+    case micOff
     /// Stopped half-way ("and…"): more is probably coming.
     case unfinished
     case say
@@ -81,6 +83,13 @@ public enum SpokenTurn: Equatable, Sendable {
     private static let hushes: Set<String> = ["stop", "stop talking", "stop it", "be quiet", "quiet", "okay stop", "ok stop", "stop stop", "wait stop"]
     private static let hangUps: Set<String> = ["hang up", "end the call", "end call", "stop the call", "okay hang up", "ok hang up", "goodbye", "bye bye", "bye claude",
                                                "goodbye claude", "okay goodbye", "okay bye"]
+    private static let micOffs: Set<String> = {
+        var out: Set<String> = []
+        for m in ["mic", "mike", "microphone"] {
+            for the in ["the ", "my ", "your ", ""] { for v in ["turn off \(the)\(m)", "switch off \(the)\(m)", "turn \(the)\(m) off", "switch \(the)\(m) off", "mute \(the)\(m)", "\(the)\(m) off"] { out.insert(v) } }
+        }
+        return out
+    }()
     /// “Cancel that”, but not “I think that”.
     private static let asks: Set<String> = ["cancel", "cancell", "stop", "do", "fix", "forget", "repeat", "explain", "what's", "what’s", "who's", "who’s"]
     private static let joins: Set<String> = ["and", "or", "but", "so", "because", "if", "that", "the", "a", "an", "to", "of", "for", "with", "in", "on", "at",
@@ -93,6 +102,7 @@ public enum SpokenTurn: Equatable, Sendable {
         let all = real.joined(separator: " ")
         if Self.hushes.contains(all) { self = .hush }
         else if Self.hangUps.contains(all) { self = .hangUp }
+        else if Self.micOffs.contains(real.filter { !["okay", "ok", "please", "now", "claude", "and"].contains($0) }.joined(separator: " ")) { self = .micOff }
         // (“Cancel that”, “what's that” are whole.)
         else if words.count > 1, Self.joins.contains(words.last ?? ""), !(words.count < 4 && words.last == "that" && Self.asks.contains(words[0])) { self = .unfinished }
         else { self = .say }

@@ -10,12 +10,15 @@ public struct TalkRecord: Codable, Equatable, Identifiable, Sendable {
         case step
     }
     public let id: UUID, time: Date, kind: Kind, text: String
+    /// The session it's about, to open it.
+    public let session: String?
 
-    public init(_ kind: Kind, _ text: String, time: Date = Date()) {
+    public init(_ kind: Kind, _ text: String, session: String? = nil, time: Date = Date()) {
         id = UUID()
         self.time = time
         self.kind = kind
         self.text = text
+        self.session = session
     }
 
     /// As a line of the conversation's file.

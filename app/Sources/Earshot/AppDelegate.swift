@@ -312,7 +312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The menu bar shows a microphone for as long as a conversation listens. Esc stops
     /// what's being read, or Claude's reply.
     private func showWhatsOn(_ state: Reader.State) {
-        statusItem.button?.image = NSImage(systemSymbolName: talk.isOn ? "mic.fill" : state == .idle ? "headphones" : "waveform",
+        statusItem.button?.image = NSImage(systemSymbolName: talk.isListening ? "mic.fill" : state == .idle ? "headphones" : "waveform",
                                            accessibilityDescription: "Earshot")
         // (Esc works in every app: a test copy would take the user's own.)
         hotKeys.setEscapeActive(!Self.isSecondCopy && (state != .idle || talk.isOn && talk.canHush) && settings.escapeStops)
@@ -712,7 +712,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(line)
         }
         menu.addItem(.separator())
-        add(menu, talk.isOn ? "End the voice conversation" : "Talk with Claude", .talk)
+        add(menu, talk.isOn ? "End the voice conversation" : talk.isPaused ? "Turn the microphone back on" : "Talk with Claude", .talk)
         let talks = NSMenuItem(title: "Past voice conversations…", action: #selector(openTalks), keyEquivalent: "")
         talks.target = self
         menu.addItem(talks)

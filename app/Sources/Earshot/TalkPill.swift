@@ -9,7 +9,9 @@ final class TalkPill {
     final class Model: ObservableObject {
         @Published var phase = TalkFlow.Phase.listening
         @Published var text = ""
-        var end: () -> Void = {}
+        /// The microphone is off, the conversation kept.
+        @Published var isOff = false
+        var end: () -> Void = {}, mic: () -> Void = {}
         @Published var shows = true
         var fold: () -> Void = {}
     }
@@ -37,9 +39,13 @@ final class TalkPill {
         Self.height = Self.size.height + (model.shows ? Self.linesHeight : 0)
         model.fold = { [weak self] in
             guard let self else { return }
-            self.settings.talkShows.toggle()
-            self.model.shows = self.settings.talkShows
+            // (Off, it starts small every time.)
+            if self.model.isOff { self.model.shows.toggle() } else {
+                self.settings.talkShows.toggle()
+                self.model.shows = self.settings.talkShows
+            }
             self.place()
+            self.onMoved?()
         }
     }
 
@@ -52,9 +58,28 @@ final class TalkPill {
     }
 
     var onEnd: (() -> Void)? { didSet { model.end = { [weak self] in self?.onEnd?() } } }
+    var onMic: (() -> Void)? { didSet { model.mic = { [weak self] in self?.onMic?() } } }
+    var onMoved: (() -> Void)?
     var text: String { model.text }
+    /// Where it is, while it's there.
+    var frame: NSRect? { panel.isVisible ? panel.frame : nil }
 
-    func show(_ phase: TalkFlow.Phase, _ text: String) {
+    /// Small, out of the way, with the button that turns the microphone on again.
+    func showOff(_ text: String) {
+        if !model.isOff {
+            model.isOff = true
+            model.shows = false
+            if panel.isVisible { place() }
+        }
+        show(.listening, text, off: true)
+    }
+
+    func show(_ phase: TalkFlow.Phase, _ text: String, off: Bool = false) {
+        if !off, model.isOff {
+            model.isOff = false
+            model.shows = settings.talkShows
+            if panel.isVisible { place() }
+        }
         if model.phase != phase { model.phase = phase }
         if model.text != text { model.text = text }
         guard !AppDelegate.isSecondCopy, !panel.isVisible else { return }
@@ -65,8 +90,8 @@ final class TalkPill {
     func hide() { if !AppDelegate.isSecondCopy { panel.orderOut(nil) } }
 
     #if TEST_COMMANDS
-    func save(_ phase: TalkFlow.Phase, _ text: String, to url: URL) {
-        show(phase, text)
+    func save(_ phase: TalkFlow.Phase, _ text: String, off: Bool = false, to url: URL) {
+        if off { showOff(text) } else { show(phase, text) }
         panel.setContentSize(NSSize(width: Self.size.width, height: Self.size.height + (model.shows ? Self.linesHeight : 0)))
         guard let view = panel.contentView else { return }
         view.layoutSubtreeIfNeeded()
@@ -83,14 +108,16 @@ private struct TalkPillView: View {
     @ObservedObject var history: TalkHistory
 
     private var icon: String {
-        switch model.phase {
+        if model.isOff { return "mic.slash.fill" }
+        return switch model.phase {
         case .listening, .hearing: "mic.fill"
         case .thinking: "ellipsis"
         case .speaking: "speaker.wave.2.fill"
         }
     }
     private var label: String {
-        switch model.phase {
+        if model.isOff { return "Microphone off" }
+        return switch model.phase {
         case .listening, .hearing: "Hearing you"
         case .thinking: "Thinking"
         case .speaking: "Speaking"
@@ -105,7 +132,7 @@ private struct TalkPillView: View {
                 if history.now.isEmpty, history.live.isEmpty {
                     Text("What you both say shows here. It's kept only on this Mac.").font(.system(size: 11)).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else { TalkLines(lines: history.now, live: history.live) }
+                } else { TalkLines(history: history, lines: history.now, live: history.live) }
             }
         }
         .frame(width: TalkPill.size.width, height: TalkPill.size.height + (model.shows ? TalkPill.linesHeight : 0))
@@ -123,14 +150,17 @@ private struct TalkPillView: View {
                 .accessibilityLabel(label)
             // The end of what was said is what's new.
             Text(model.text)
-                .font(.system(size: 12))
+                .font(.system(size: 12, weight: model.isOff ? .medium : .regular))
                 .lineLimit(2)
                 .truncationMode(.head)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: model.fold) { Image(systemName: model.shows ? "chevron.up" : "chevron.down") }
                 .buttonStyle(.borderless).help(model.shows ? "Hide the conversation" : "Show the conversation")
                 .accessibilityLabel(model.shows ? "Hide the conversation" : "Show the conversation")
-            Button("End", action: model.end).controlSize(.small)
+            if model.isOff { Button("Mic on", action: model.mic).buttonStyle(TalkButton(isMain: true)).help("Go on with this conversation") } else {
+                Button("Mic off", action: model.mic).buttonStyle(TalkButton()).help("Turn the microphone off. Tasks go on")
+            }
+            Button("End", action: model.end).buttonStyle(TalkButton()).help("End the conversation. Tasks go on")
         }
         .padding(.horizontal, 12)
         .frame(width: TalkPill.size.width, height: TalkPill.size.height)

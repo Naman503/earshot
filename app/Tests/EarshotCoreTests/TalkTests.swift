@@ -69,6 +69,8 @@ final class TalkTests: XCTestCase {
         XCTAssertEqual(SpokenTurn("Mm, uh..."), .nothing)
         XCTAssertEqual(SpokenTurn("Stop."), .hush)
         XCTAssertEqual(SpokenTurn("Um, okay, hang up."), .hangUp)
+        for t in ["Turn off the mic.", "Okay, turn the microphone off please.", "Mic off.", "Mute the mic now."] { XCTAssertEqual(SpokenTurn(t), .micOff, t) }
+        for t in ["Is the mic off?", "Turn off the microphone in the settings page.", "Why did the mic turn off?"] { XCTAssertNotEqual(SpokenTurn(t), .micOff, t) }
         XCTAssertEqual(SpokenTurn("Stop the server from restarting."), .say)
         XCTAssertEqual(SpokenTurn("Check the build and."), .unfinished)
         XCTAssertEqual(SpokenTurn("Yes."), .say)
@@ -114,6 +116,10 @@ final class TalkTests: XCTestCase {
         XCTAssertEqual(f.phase, .listening)
         XCTAssertEqual(f.on(.final("What time is it?")), [.send("[You were interrupted before they heard any of that.]\nWhat time is it?")])
         XCTAssertEqual(f.on(.final("Hang up.")), [.dropReply, .hangUp])
+        XCTAssertEqual(f.on(.final("Turn off the mic.")), [.micOff])
+        XCTAssertEqual(f.on(.final("Check the build and")), [.waitForMore])
+        XCTAssertEqual(f.on(.final("Turn off the mic.")).suffix(1), [.micOff])
+        XCTAssertEqual(f.lastSaid, "Check the build and")
     }
 
     func testAHalfSentenceWaitsForTheRest() {
@@ -409,6 +415,34 @@ final class TalkTests: XCTestCase {
         XCTAssertTrue(call("list_sessions", "{}").contains("\(b) | Mobile | folder dusk | working"))
         XCTAssertTrue(call("look_at_session", #"{"session":"\#(a)"}"#).contains("All done (at)here."))
         XCTAssertTrue(call("tell_session", #"{"session":"\#(a)"}"#).contains("isn't sent yet"))
+    }
+
+    func testLinksIntoTheClaudeApp() {
+        let id = "0a591559-ca79-4529-a572-f31f8ab6d2d6"
+        XCTAssertEqual(TalkSessions.link(id)?.absoluteString, "claude://resume?session=\(id)")
+        XCTAssertEqual(TalkSessions.link("local_\(id)")?.absoluteString, "claude://code/continue?session=local_\(id)")
+        for bad in ["", "local_", "x&y=1", "local_\(id)&a=b"] { XCTAssertNil(TalkSessions.link(bad), bad) }
+    }
+
+    func testOneOpenedInTheAppIsTheAppsFromThenOn() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString), id = UUID().uuidString.lowercased()
+        defer { try? fm.removeItem(at: root) }
+        let place = TalkSessions.Place(records: root.appendingPathComponent("r"), transcripts: root.appendingPathComponent("t"), own: root.appendingPathComponent("own.json"))
+        let records = place.records.appendingPathComponent("a/b"), project = place.transcripts.appendingPathComponent("p")
+        for d in [records, project] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        try Data().write(to: project.appendingPathComponent("\(id).jsonl"))
+        try JSONEncoder().encode([TalkSessions.Own(id: id, name: "dusk: x", folder: "/x", when: Date())]).write(to: place.own)
+        XCTAssertEqual(TalkSessions.list(place).map(\.id), [id])
+        XCTAssertFalse(TalkSessions.isInApp(id, place.records))
+        try Data(#"{"sessionId":"local_\#(id)","cliSessionId":"\#(id)","title":"Dusk","cwd":"/x"}"#.utf8).write(to: records.appendingPathComponent("local_\(id).json"))
+        XCTAssertEqual(TalkSessions.list(place).map(\.id), ["local_\(id)"])
+        XCTAssertTrue(TalkSessions.isInApp(id, place.records))
+    }
+
+    func testRecap() {
+        XCTAssertEqual(TalkTask.recap([]), "")
+        let r = TalkTask.recap([.init(.user, "Fix @the icon"), .init(.work, "Done")], mark: "m")
+        XCTAssertTrue(r.contains("User: Fix (at)the icon\nApp: Done\n<</m>>"), r)
     }
 
     func testOnlyTrustedFoldersAreOpened() {

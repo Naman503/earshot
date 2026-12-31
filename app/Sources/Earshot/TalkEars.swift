@@ -19,6 +19,8 @@ protocol TalkHearing: AnyObject {
     func setDeaf(_ on: Bool)
     /// Once the recogniser is loaded; the first time on a busy Mac takes seconds.
     func warmUp() async
+    /// No more sound comes: what was being said ends here, and is still written down.
+    func finish()
     func close()
 }
 
@@ -69,6 +71,8 @@ final class TalkEars: TalkHearing, @unchecked Sendable {
         let first = await withCheckedContinuation { c in queue.async { c.resume(returning: self.spare) } }
         await first?.isReady()
     }
+
+    func finish() { take([Int16](repeating: 0, count: Int(Double(TalkMic.rate) * (Self.pause + 0.4)))) }
 
     func close() {
         queue.async { [self] in

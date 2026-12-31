@@ -13,6 +13,12 @@ final class TalkHistory: ObservableObject {
     @Published var live = ""
     @Published private(set) var past: [Past] = []
 
+    /// Goes up with every new conversation.
+    private(set) var number = 0
+    /// Opens a session in the Claude app; those in `opening` do so once they're done.
+    var open: (String) -> Void = { _ in }
+    @Published var opening: Set<String> = []
+
     /// nil: nothing is kept (a test copy).
     var folder: URL?
     private var file: URL?
@@ -25,6 +31,7 @@ final class TalkHistory: ObservableObject {
     }
 
     func begin() {
+        number += 1
         now = []
         live = ""
         let f = DateFormatter()
@@ -34,12 +41,12 @@ final class TalkHistory: ObservableObject {
         prune()
     }
 
-    func add(_ kind: TalkRecord.Kind, _ text: String) {
+    func add(_ kind: TalkRecord.Kind, _ text: String, session: String? = nil) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         // The same step again says nothing new.
-        if kind == .step, now.suffix(4).contains(where: { $0.kind == .step && $0.text == text }) { return }
-        let r = TalkRecord(kind, text)
+        if kind == .step, now.suffix(4).contains(where: { $0.kind == .step && $0.text == text && $0.session == session }) { return }
+        let r = TalkRecord(kind, text, session: session)
         now.append(r)
         guard let file else { return }
         io.async {
@@ -122,13 +129,17 @@ final class TalkHistory: ObservableObject {
 
 /// The conversation as text, newest at the bottom.
 struct TalkLines: View {
+    @ObservedObject var history: TalkHistory
     let lines: [TalkRecord], live: String
 
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(lines) { TalkLine(kind: $0.kind, text: $0.text) }
+                    ForEach(lines) { l in
+                        TalkLine(kind: l.kind, text: l.text)
+                        if let s = l.session { OpenInClaude(id: s, history: history).padding(.leading, 18).padding(.top, -6) }
+                    }
                     if !live.isEmpty { TalkLine(kind: .claude, text: live) }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -138,6 +149,19 @@ struct TalkLines: View {
             .onChange(of: lines.count) { scroll.scrollTo("end", anchor: .bottom) }
             .onChange(of: live) { scroll.scrollTo("end", anchor: .bottom) }
         }
+    }
+}
+
+/// While the session is still working it opens later; pressed again, it doesn't.
+struct OpenInClaude: View {
+    let id: String
+    @ObservedObject var history: TalkHistory
+
+    var body: some View {
+        let waits = history.opening.contains(id)
+        Button { history.open(id) } label: { Label(waits ? "Opens when it's done" : "Open in Claude", systemImage: waits ? "clock" : "arrow.up.forward.app") }
+            .buttonStyle(TalkButton())
+            .help(waits ? "Press again to leave it" : "Show this session in the Claude app")
     }
 }
 
@@ -188,7 +212,7 @@ struct TalkHistoryView: View {
             VStack(spacing: 0) {
                 if chosen == nil {
                     Text(history.past.isEmpty ? "No voice conversations yet." : "Choose a conversation.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else { TalkLines(lines: lines, live: "").id(chosen) }
+                } else { TalkLines(history: history, lines: lines, live: "").id(chosen) }
                 Divider()
                 Text("Kept only on this Mac, for 30 days. What you say in a conversation still goes to Claude as text, so it can answer.")
                     .font(.caption).foregroundStyle(.secondary).padding(8)

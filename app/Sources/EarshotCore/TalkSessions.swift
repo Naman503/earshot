@@ -37,6 +37,20 @@ public enum TalkSessions {
         }
     }
 
+    /// Opens a session in the Claude app; one that a voice conversation opened is taken over by it.
+    public static func link(_ id: String) -> URL? {
+        let bare = id.hasPrefix("local_") ? String(id.dropFirst(6)) : id
+        guard UUID(uuidString: bare) != nil else { return nil }
+        return URL(string: id.hasPrefix("local_") ? "claude://code/continue?session=\(id)" : "claude://resume?session=\(id)")
+    }
+
+    /// Whether the app has one that a voice conversation opened.
+    public static func isInApp(_ id: String, _ records: URL) -> Bool {
+        let fm = FileManager.default
+        func inside(_ u: URL) -> [URL] { (try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? [] }
+        return inside(records).flatMap(inside).contains { fm.fileExists(atPath: $0.appendingPathComponent("local_\(id).json").path) }
+    }
+
     private static let recent: TimeInterval = 14 * 86400
 
     public static func own(_ file: URL) -> [Own] {
@@ -60,7 +74,10 @@ public enum TalkSessions {
             if case .finished(_, let text) = SessionTranscript.parse(tail: end.text, partial: end.isCut).state { last = text }
             return Item(id: id, title: title, folder: folder, when: changed(t), last: last)
         }
-        let files = inside(place.records).flatMap(inside).flatMap(inside).filter { $0.lastPathComponent.hasPrefix("local_") && $0.pathExtension == "json" }
+        let records = inside(place.records).flatMap(inside).flatMap(inside).filter { $0.lastPathComponent.hasPrefix("local_") && $0.pathExtension == "json" }
+        // Opened in the Claude app since: it's one of the app's now, and only that may go on with it.
+        let moved = Set(records.map { String($0.deletingPathExtension().lastPathComponent.dropFirst(6)) })
+        let files = records
             .map { ($0, changed($0)) }.filter { $0.1 > now.addingTimeInterval(-recent) }.sorted { $0.1 > $1.1 }
         var out: [Item] = [], seen: Set<String> = []
         for (f, _) in files where out.count < most {
@@ -70,7 +87,7 @@ public enum TalkSessions {
                   let i = item(id, o["title"] as? String ?? "", o["cwd"] as? String ?? "", cli) else { continue }
             out.append(i)
         }
-        for o in own(place.own).sorted(by: { $0.when > $1.when }).prefix(6) where o.when > now.addingTimeInterval(-recent) {
+        for o in own(place.own).sorted(by: { $0.when > $1.when }).filter({ !moved.contains($0.id) }).prefix(6) where o.when > now.addingTimeInterval(-recent) {
             if let i = item(o.id, o.name, o.folder, o.id) { out.append(i) }
         }
         return out.sorted { $0.when > $1.when }
@@ -170,6 +187,7 @@ public struct TalkAsk: Equatable, Sendable {
     public let questions: [Question]
     /// More than what's read out: shown in the conversation, too.
     public let isCut: Bool
+    public var isCommand: Bool { words.hasPrefix("wants to run a command") }
     let input: Data
     static let readable = 300
 

@@ -74,6 +74,9 @@ final class ClaudeProcess {
     }
 
     /// Nothing comes from it any more. It leaves by itself once its input closes; `now`: at once.
+    /// Also for a while after `stop`.
+    var isRunning: Bool { process.isRunning }
+
     func stop(now: Bool = false) {
         over = true
         writing.async { [input] in try? input.close() }

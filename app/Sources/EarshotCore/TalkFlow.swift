@@ -31,7 +31,7 @@ public struct TalkFlow: Sendable {
         case speak(String), send(String)
         /// Tell me (`waited`) if nothing more is said for a moment.
         case waitForMore
-        case hangUp
+        case hangUp, micOff
     }
 
     /// Being spoken to right now.
@@ -75,7 +75,11 @@ public struct TalkFlow: Sendable {
                 said = ""
                 return drop()
             case .hangUp:
+                said = ""
                 return drop() + [.hangUp]
+            case .micOff:
+                // A half sentence before it was all there was to say.
+                return drop() + (said.isEmpty ? [] : send()) + [.micOff]
             case .unfinished:
                 add(text)
                 return drop() + [.waitForMore]
