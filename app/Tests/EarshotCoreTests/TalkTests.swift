@@ -347,7 +347,11 @@ final class TalkTests: XCTestCase {
         XCTAssertTrue(long.isCut && long.words.contains("all of it is on screen") && long.full.hasSuffix("rm -rf ~/x"))
         XCTAssertEqual(long.check, .key)
         for f in ["/a/.env.local", "/Users/x/.zshrc", "/a/.claude/settings.json", "/a/.git/hooks/pre-push"] { XCTAssertEqual(try ask("Write", #"{"file_path":"\#(f)","content":"x"}"#).check, .key, f) }
-        XCTAssertEqual(try ask("Write", #"{"file_path":"/a/b/c.txt","content":"x"}"#).words, "wants to change the file slash a slash b slash c dot txt. What goes in is on screen")
+        XCTAssertEqual(try ask("Write", #"{"file_path":"/a/b/c.txt","content":"x"}"#).words, "wants to change the file slash a slash b slash c dot txt. content: x")
+        XCTAssertEqual(try ask("Write", #"{"file_path":"/a/b/c.txt","content":"x"}"#).check, .again)
+        let big = try ask("Write", #"{"file_path":"/a/b/c.txt","content":"\#(String(repeating: "a ", count: 200))"}"#)
+        XCTAssertTrue(big.isCut && big.check == .key && big.words.hasSuffix("all of it is on screen"))
+        XCTAssertEqual(try ask("Write", #"{"file_path":"/private/etc/hosts","content":"x"}"#).check, .key)
         // However it's written, and all of it is heard.
         let lines = try ask("Bash", #"{"command":"echo hi\nrm\t-rf\tx"}"#)
         XCTAssertEqual(lines.check, .key)
@@ -372,6 +376,8 @@ final class TalkTests: XCTestCase {
         XCTAssertEqual(TalkAsk.pick("Something green.", from: o), "Something green.")
         XCTAssertEqual(TalkAsk.pick("Option two.", from: o), o[1])
         XCTAssertEqual(TalkAsk.pick("The red one.", from: o), "Red")
+        for t in ["Not the red one.", "Don't use red.", "Anything except red.", "No, not the second."] { XCTAssertEqual(TalkAsk.pick(t, from: o), t) }
+        XCTAssertEqual(TalkAsk.pick("Don't push.", from: ["Push", "Don't push"]), "Don't push")
     }
 
     // MARK: Sessions

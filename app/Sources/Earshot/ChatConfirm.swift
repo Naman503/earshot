@@ -3,30 +3,36 @@ import EarshotCore
 import SwiftUI
 
 /// Asks for the Return key before something that costs money, touches passwords or deletes
-/// a lot. Return works as soon as the user isn't typing somewhere else.
+/// a lot, held down for a moment. It works as soon as the user isn't typing somewhere else.
 @MainActor
 final class ChatConfirm {
-    /// Return counts only when it's pressed by itself: not as the end of something being typed.
+    /// Return counts only when it's held down: one pressed for something else is a short tap.
     private final class Panel: NSPanel {
-        var armed = Date.distantFuture
+        var onHeld: (() -> Void)?, onOther: (() -> Void)?
+        private var armed = Date.distantFuture, hold: Timer?
         override var canBecomeKey: Bool { true }
         override func becomeKey() {
             super.becomeKey()
             armed = Date().addingTimeInterval(1)
         }
-        override func sendEvent(_ event: NSEvent) {
-            if event.type == .keyDown {
-                let isReturn = event.keyCode == 36 || event.keyCode == 76
-                guard isReturn, !event.isARepeat, Date() >= armed else {
-                    armed = Date().addingTimeInterval(2)
-                    return
-                }
-            }
-            super.sendEvent(event)
+        override func resignKey() {
+            super.resignKey()
+            letGo()
         }
-        // (Return arrives as a key equivalent, too.)
-        override func performKeyEquivalent(with event: NSEvent) -> Bool {
-            Date() >= armed && !event.isARepeat ? super.performKeyEquivalent(with: event) : true
+        private func letGo() {
+            hold?.invalidate()
+            hold = nil
+        }
+        override func sendEvent(_ event: NSEvent) {
+            guard event.type == .keyDown || event.type == .keyUp else { super.sendEvent(event); return }
+            let isReturn = event.keyCode == 36 || event.keyCode == 76
+            if event.type == .keyUp { if isReturn { letGo() } }
+            else if !isReturn { letGo(); onOther?() }
+            else if !event.isARepeat, Date() >= armed, hold == nil {
+                let t = Timer(timeInterval: 0.8, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.hold = nil; self?.onHeld?() } }
+                RunLoop.main.add(t, forMode: .common)
+                hold = t
+            }
         }
     }
     private var panel: Panel?
@@ -49,6 +55,14 @@ final class ChatConfirm {
         p.hidesOnDeactivate = false
         p.collectionBehavior = HUD.overlayBehavior
         p.contentView = NSHostingView(rootView: view)
+        p.onHeld = { [weak self] in if self?.asked == mine { self?.close(true) } }
+        // They're typing: the keys go back to where they were.
+        p.onOther = { [weak self, weak p] in
+            guard let self, let p, self.asked == mine, p.isKeyWindow else { return }
+            p.orderOut(nil)
+            p.orderFrontRegardless()
+            self.takeKeys(mine)
+        }
         panel = p
         if !AppDelegate.isSecondCopy {
             let area = NSScreen.main?.visibleFrame ?? .zero
@@ -81,6 +95,29 @@ final class ChatConfirm {
     }
 
     #if TEST_COMMANDS
+    /// Keys given to the window itself, never to the system: a tap, typing, then Return held.
+    static func tryKeys() async {
+        let c = ChatConfirm()
+        var said: Bool?
+        func key(_ code: UInt16, _ type: NSEvent.EventType) {
+            guard let p = c.panel, let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: p.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: code) else { return }
+            p.sendEvent(e)
+        }
+        func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        c.ask("test", title: "test") { said = $0 }
+        c.panel?.becomeKey()
+        key(36, .keyDown); await rest(1.2)
+        let early = said
+        key(36, .keyUp); key(36, .keyDown); await rest(0.2); key(36, .keyUp); await rest(1)
+        let tap = said
+        key(36, .keyDown); await rest(0.2); key(0, .keyDown); await rest(1)
+        let typing = said
+        key(36, .keyUp); c.panel?.becomeKey(); await rest(1.1)
+        key(36, .keyDown); await rest(1)
+        Log.write("confirm-keys: early \(early.map(String.init) ?? "-"), tap \(tap.map(String.init) ?? "-"), typing \(typing.map(String.init) ?? "-"), held \(said.map(String.init) ?? "-")")
+        c.close(false)
+    }
+
     static func save(to url: URL) {
         let v = NSHostingView(rootView: ChatConfirmView(text: "Pay the hosting invoice with the card on file.", title: "Platform: hosting") { _ in })
         v.frame = NSRect(x: 0, y: 0, width: 340, height: 210)
@@ -101,11 +138,11 @@ private struct ChatConfirmView: View {
             Text("Allow this in “\(title)”?").font(.system(size: 13, weight: .semibold)).lineLimit(2)
             ScrollView { Text(text).font(.system(size: 12)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                 .frame(maxHeight: .infinity)
-            Text("Press Return to allow it, or say no.").font(.system(size: 11)).foregroundStyle(.secondary)
+            Text("Hold Return to allow it, or say no.").font(.system(size: 11)).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("Don't") { done(false) }
-                Button("Allow") { done(true) }.keyboardShortcut(.defaultAction)
+                Button("Allow") { done(true) }.buttonStyle(.borderedProminent)
             }
         }
         .padding(14)

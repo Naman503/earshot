@@ -176,7 +176,7 @@ public struct TalkAsk: Equatable, Sendable {
     /// Files that decide what other programs may do or run, or hold secrets: anything hidden, too.
     static func isGuarded(_ file: String) -> Bool {
         let parts = file.lowercased().split(separator: "/").map(String.init), name = parts.last ?? ""
-        return parts.contains { $0.hasPrefix(".") || ["launchagents", "launchdaemons"].contains($0) } || parts.first == "etc"
+        return parts.contains { $0.hasPrefix(".") || ["launchagents", "launchdaemons"].contains($0) } || parts.first == "etc" || parts.starts(with: ["private", "etc"])
             || ["settings.json", "package.json", "makefile", "claude.md"].contains(name) || [".pem", ".key", ".p8", ".p12", ".jks", ".keystore"].contains(where: name.hasSuffix)
     }
 
@@ -207,10 +207,13 @@ public struct TalkAsk: Equatable, Sendable {
             // What wasn't heard can't be agreed to by voice.
             check = isCut || loose ? .key : max(risk, .again)
         } else if let file {
-            words = "wants to change the file \(Self.aloud(file)). What goes in is on screen"
-            full = "\(tool): \(file)\n\(Self.strings(input.filter { !["file_path", "notebook_path"].contains($0.key) }).joined(separator: "\n---\n"))"
-            isCut = true
-            check = Self.isGuarded(file) ? .key : max(risk, .again)
+            let rest = input.filter { !["file_path", "notebook_path"].contains($0.key) }
+            let values = rest.keys.sorted().map { k in "\(k.replacingOccurrences(of: "_", with: " ")): \((rest[k] as? String) ?? String(decoding: (try? JSONSerialization.data(withJSONObject: rest[k] ?? "", options: .fragmentsAllowed)) ?? Data(), as: UTF8.self))" }
+            let line = Self.oneLine(values.joined(separator: "\n"))
+            isCut = line.count > Self.readable
+            words = "wants to change the file \(Self.aloud(file)). \(isCut ? "What goes in is long, all of it is on screen" : Self.aloud(line))"
+            full = "\(tool): \(file)\n\(values.joined(separator: "\n---\n"))"
+            check = isCut || Self.isGuarded(file) ? .key : max(risk, .again)
         } else {
             let values = input.keys.sorted().map { k in "\(k): \(TalkChat.plain((input[k] as? String) ?? String(decoding: (try? JSONSerialization.data(withJSONObject: input[k] ?? "", options: .fragmentsAllowed)) ?? Data(), as: UTF8.self)))" }.joined(separator: ", ")
             isCut = values.count > Self.readable
@@ -248,6 +251,11 @@ public struct TalkAsk: Equatable, Sendable {
     public static func pick(_ said: String, from options: [String]) -> String {
         func words(_ s: String) -> [String] { s.lowercased().split { !($0.isLetter || $0.isNumber) }.map(String.init) }
         let s = words(said)
+        // “Not the red one” names it, but doesn't mean it: their own words say it best.
+        func turnsDown(_ t: String) -> Bool { t.lowercased().split { !($0.isLetter || $0 == "'" || $0 == "’") }.contains { TalkYes.nos.contains(String($0)) || ["without", "neither", "none", "except", "isn't", "isn’t", "won't", "won’t", "shouldn't", "shouldn’t"].contains($0) } }
+        if turnsDown(said) {
+            return options.first { words($0).filter { $0 != "recommended" } == s } ?? said
+        }
         let named = options.filter { o in let w = words(o).filter { $0 != "recommended" }; return !w.isEmpty && w.allSatisfy(s.contains) }
         if named.count == 1 { return named[0] }
         // “The second one” isn't one.
@@ -270,7 +278,7 @@ public enum TalkYes: Equatable, Sendable {
     private static let going = ["go ahead", "do it", "do that", "send it", "run it", "go for it", "please do", "of course", "that's fine", "that’s fine", "sounds good"]
     /// Nothing else may be in a yes: “yes, to the other one” changes what was asked.
     private static let fine: Set<String> = yesses.union(["go", "ahead", "do", "it", "that", "that's", "that’s", "it's", "it’s", "send", "run", "allow", "please", "of", "course", "fine", "good", "sounds", "for", "thanks", "thank", "you", "claude", "i", "right"])
-    private static let nos: Set<String> = ["no", "nope", "nah", "don't", "dont", "don’t", "stop", "cancel", "never", "not", "wait", "nahi", "hold", "leave", "forget", "hang", "can't", "can’t", "cannot", "skip"]
+    static let nos: Set<String> = ["no", "nope", "nah", "don't", "dont", "don’t", "stop", "cancel", "never", "not", "wait", "nahi", "hold", "leave", "forget", "hang", "can't", "can’t", "cannot", "skip"]
 
     public init(_ text: String) {
         let w = text.lowercased().split { !($0.isLetter || $0 == "'" || $0 == "’") }.map(String.init)

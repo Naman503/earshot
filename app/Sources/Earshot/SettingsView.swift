@@ -431,7 +431,7 @@ private struct AutoReadTab: View {
             }
             Section {
                 Toggle("Voice conversations can message and open Claude sessions", isOn: $settings.talkSends)
-                Text("In a conversation (\(settings.shortcuts[.talk].map(HotKeys.describe) ?? "its shortcut")), ask what's running, tell any of your sessions something, or have a new one opened in a project. Your own words go along, as you. The name is said first, and talking over that cancels it. A session in the Claude app is brought to the front for it. Your spoken yes counts, also for what a session opened by voice asks; if it could do harm you're asked first. Money, passwords, deleting a lot and commands too long to read out need the Return key. Switching it on counts from the next conversation, switching it off at once.")
+                Text("In a conversation (\(settings.shortcuts[.talk].map(HotKeys.describe) ?? "its shortcut")), ask what's running, tell any of your sessions something, or have a new one opened in a project. Your own words go along, as you. The name is said first, and talking over that cancels it. A session in the Claude app is brought to the front for it. Your spoken yes counts, also for what a session opened by voice asks; if it could do harm you're asked first. Money, passwords, deleting a lot and anything too long to read out need the Return key, held down. Switching it on counts from the next conversation, switching it off at once.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {

@@ -616,7 +616,7 @@ final class TalkMode {
         let more = out.text.hasPrefix(TalkChat.message(out.words, before: []) + " (Said on") ? " Along with what you said before that: \(out.before.suffix(2).joined(separator: " Then: "))" : ""
         let what = "You said: \(out.words)\(more)"
         let where_ = isNew ? "Shall I start a new session in \(name) with that?" : "Shall I send that to \(name)?"
-        var ask = Ask(question: check == .key ? [what, "For that I need the Return key. Press it, or say no."] : [what, where_],
+        var ask = Ask(question: check == .key ? [what, "For that I need the Return key. Hold it down, or say no."] : [what, where_],
                 kind: check == .key ? .key(full: out.text, title: name) : .yesNo) { [weak self] in
             guard let self, self.outgoing?.id == out.id else { return }
             // From here on any word calls it back again.
@@ -817,7 +817,7 @@ final class TalkMode {
         }
         if ask.isCut, ask.questions.isEmpty { history.add(.step, "\(s.spoken) wants to do this:\n\(ask.full.prefix(4000))") }
         guard ask.questions.isEmpty else { put(s, ask, question: 0, [:]); return }
-        var new = Ask(question: ["\(s.spoken) \(ask.words).", ask.check == .key ? "For that I need the Return key. Press it, or say no." : "Is that okay?"],
+        var new = Ask(question: ["\(s.spoken) \(ask.words).", ask.check == .key ? "For that I need the Return key. Hold it down, or say no." : "Is that okay?"],
                       kind: ask.check == .key ? .key(full: ask.full, title: s.spoken) : .yesNo) { [weak self] a in
             settle {
                 if case .yes = a { self?.own.allow(ask, s.id) } else { self?.own.deny(ask, s.id, "The user said no to this.") }
@@ -846,9 +846,11 @@ final class TalkMode {
                 self.requests.removeAll { $0.ask.id == ask.id }
                 self.own.allow(ask, s.id, answers: so)
             }
-            guard ask.check == .key else { allow(); return }
+            let check = so.values.map { TalkChat.level($0) }.reduce(ask.check, max)
+            guard check >= .again else { allow(); return }
             let all = so.sorted { $0.key < $1.key }.map { "\($0.key)\n\($0.value)" }.joined(separator: "\n")
-            var sure = Ask(question: ["Your answer is \(so[q.text] ?? "").", "For that I need the Return key. Press it, or say no."], kind: .key(full: all, title: s.spoken)) { [weak self] a in
+            let heard = ask.questions.count > 1 ? ask.questions.map { "To \($0.text) \(so[$0.text] ?? "")." } : ["Your answer is \(so[q.text] ?? "")."]
+            var sure = Ask(question: heard + [check == .key ? "For that I need the Return key. Hold it down, or say no." : "Is that right?"], kind: check == .key ? .key(full: all, title: s.spoken) : .yesNo) { [weak self] a in
                 guard case .no = a else { allow(); return }
                 self?.requests.removeAll { $0.ask.id == ask.id }
                 self?.own.deny(ask, s.id, "The user took that answer back.")

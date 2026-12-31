@@ -76,7 +76,7 @@ public enum TalkChat {
                                       #"\b(drop|delete|remove|wipe|reset)\b.{0,25}\b(database|repository|bucket|account)\b"#, #"\bdd\s+if="#, #"\b(terraform|pulumi)\s+destroy\b"#, #"\bkubectl\s+delete\b"#, #"\bgh\s+repo\s+delete\b"#, #"\bvolume\s+rm\b|\bprune\b"#, #"(ba|z)?sh\s+(-c\s+)?[<"']*\$?\(\s*curl"#]
 
     /// By its words alone.
-    static func level(_ text: some StringProtocol) -> Check {
+    public static func level(_ text: some StringProtocol) -> Check {
         let words = text.lowercased().split { !$0.isLetter }.map(String.init), all = " " + words.joined(separator: " ") + " "
         if words.contains(where: { w in keyStarts.contains { w.hasPrefix($0) } }) || keyPhrases.contains(where: { all.contains(" \($0) ") }) { return .key }
         let line = text.lowercased()

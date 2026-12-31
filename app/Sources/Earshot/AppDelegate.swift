@@ -1701,7 +1701,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.saveShot(of: TalkHistoryView(history: self.talk.history), size: NSSize(width: 720, height: 520), to: value + "/talk-history.png")
                 }
                 ChatConfirm.save(to: URL(fileURLWithPath: value).appendingPathComponent("talk-confirm.png"))
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { exit(0) }
+                Task { await ChatConfirm.tryKeys() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 9) { exit(0) }
             case "--one-line-test":
                 // Muted: one short line on a closed output. The voice is often
                 // ready before the earbuds are open; the line must still play.
