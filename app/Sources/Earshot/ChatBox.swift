@@ -10,6 +10,8 @@ enum ChatBox {
         let id: String, title: String, mode: String, transcript: URL
         /// What Claude said last in it.
         var last = ""
+        /// It stopped before the end of its answer.
+        var isStopped = false
     }
     /// Why it wasn't sent, as it's said aloud.
     struct Problem: Error { let words: String; init(_ words: String) { self.words = words } }
@@ -96,7 +98,8 @@ enum ChatBox {
         guard let last = lastReply(chat.transcript) else {
             throw Problem("That chat is still working, or waiting for you. Ask me again when it's done.")
         }
-        chat.last = last
+        chat.last = last.text
+        chat.isStopped = last.isStopped
         return Seen(chat: chat, page: page.page, box: box)
     }
 
@@ -105,9 +108,8 @@ enum ChatBox {
     private static func refresh(_ box: AXUIElement) { AXUIElementPerformAction(box, "AXScrollToVisible" as CFString) }
 
     /// Claude's last answer, or nil when that chat isn't done.
-    private static func lastReply(_ transcript: URL) -> String? {
-        guard case .finished(_, let text) = SessionTranscript.parse(tail: tail(transcript, 400_000), partial: true).state else { return nil }
-        return text
+    private static func lastReply(_ transcript: URL) -> (text: String, isStopped: Bool)? {
+        SessionTranscript.open(tail: tail(transcript, 400_000), partial: true)
     }
 
     private static func chatPages(_ root: AXUIElement) -> [(AXUIElement, String, Bool)] {
@@ -190,7 +192,7 @@ enum ChatBox {
             }
             guard let button else { throw Problem("I couldn't get your words into that chat properly, so I didn't send them.") }
             ticket.waitForQuiet()
-            guard lastReply(chat.transcript) == chat.last, draft(in: now.box) == TalkChat.plain(text), chatID(now.page) == chat.id else {
+            guard lastReply(chat.transcript)?.text == chat.last, draft(in: now.box) == TalkChat.plain(text), chatID(now.page) == chat.id else {
                 throw Problem("That chat changed in the meantime, so I didn't send it.")
             }
             guard ticket.press() else { throw Problem("Not sent.") }

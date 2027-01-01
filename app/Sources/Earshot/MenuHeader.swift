@@ -40,6 +40,8 @@ struct MenuHeader: View {
                     reader.setSpeedMode(reader.speedMode == .boost ? .normal : .boost, quiet: true)
                 }
             }
+            sliderRow("Volume", value: $settings.volume, range: 0.2...2.0) { "\(Int(($0 * 100).rounded()))%" }
+                .help("How loud Earshot itself reads; the Mac's volume stays as it is. Above 100% it's louder than other sounds")
             HStack(spacing: 6) {
                 Text("Speed").font(.caption).foregroundStyle(.secondary)
                 ForEach([1.5, 2.0, 2.5, 3.0], id: \.self) { s in
@@ -70,12 +72,17 @@ struct MenuHeader: View {
 
     /// A speed slider in 5% steps, showing the speed as a percentage and as ×.
     private func speedRow(_ name: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        sliderRow(name, value: value, range: range) { "\(Int(($0 * 100).rounded()))% · \(String(format: "%.2f", $0))×" }
+    }
+
+    private func sliderRow(_ name: String, value: Binding<Double>, range: ClosedRange<Double>, label: (Double) -> String) -> some View {
         HStack(spacing: 8) {
             Text(name).font(.caption).foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
             Slider(value: Binding(get: { value.wrappedValue },
                                   set: { value.wrappedValue = ($0 * 20).rounded() / 20 }), in: range)
                 .controlSize(.small)
-            Text("\(Int((value.wrappedValue * 100).rounded()))% · \(String(format: "%.2f", value.wrappedValue))×")
+                .accessibilityLabel(name)
+            Text(label(value.wrappedValue))
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 82, alignment: .trailing)
         }
     }

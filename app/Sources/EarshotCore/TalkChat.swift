@@ -142,6 +142,9 @@ public enum TalkChat {
             }
         }
 
+        /// There won't be one: it was stopped.
+        public func isStopped(at now: Date = Date()) -> Bool { arrived && reply == nil && reader.isStopped(at: now) }
+
         private func isWanted(_ line: Data) -> Bool {
             guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any], o["type"] as? String == "user", o["isSidechain"] as? Bool != true,
                   !SessionTranscript.isAutomatic(o), let message = o["message"] as? [String: Any] else { return false }

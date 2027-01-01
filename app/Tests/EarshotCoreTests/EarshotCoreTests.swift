@@ -547,6 +547,27 @@ final class SessionTranscriptTests: XCTestCase {
         XCTAssertEqual(SessionTranscript.parse(tail: done + "\n" + line("assistant", #"[{"type":"tool_use"}]"#, stop: "tool_use", id: "c")).state, .working)
     }
 
+    func testTurnsThatStoppedWithoutAnAnswer() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000), at = #","timestamp":"\#(t0.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))""#
+        func open(_ lines: [String], after s: TimeInterval) -> String? {
+            SessionTranscript.open(tail: lines.joined(separator: "\n"), now: t0.addingTimeInterval(s)).map { "\($0.isStopped) \($0.text)" }
+        }
+        let done = line("assistant", #"[{"type":"text","text":"Done."}]"#, stop: "end_turn"), ask = line("user", #""next""#, extra: at)
+        XCTAssertEqual(open([done], after: 0), "false Done.")
+        // Held back by a safety filter: nothing more ever comes.
+        XCTAssertNil(open([done, ask], after: 60))
+        XCTAssertEqual(open([done, ask], after: 700), "true ")
+        // A tool at work, or a question on its screen, may take as long as it likes.
+        let tool = line("assistant", #"[{"type":"tool_use","id":"t1"}]"#, stop: "tool_use", id: "c", extra: at)
+        XCTAssertNil(open([ask, tool], after: 9000))
+        XCTAssertEqual(open([ask, tool, line("user", #"[{"type":"tool_result","tool_use_id":"t1"}]"#, extra: at)], after: 9000), "true ")
+        // Stopped by the user or an error: at once.
+        let part = line("assistant", #"[{"type":"text","text":"So far"}]"#, stop: "tool_use", id: "d", extra: at)
+        XCTAssertEqual(open([ask, part, line("user", #"[{"type":"text","text":"[Request interrupted by user]"}]"#, extra: at)], after: 1), "true So far")
+        XCTAssertEqual(open([ask, line("assistant", #"[{"type":"text","text":"API Error"}]"#, stop: "stop_sequence", id: "e", extra: at + #","isApiErrorMessage":true"#)], after: 1), "true API Error")
+        XCTAssertNil(open([ask, part, line("user", #""go on""#, extra: at)], after: 1))
+    }
+
     func testSubagentLinesAndCutFirstLineAreIgnored() {
         let tail = "tent\":\"cut line\"}\n"
             + line("assistant", #"[{"type":"text","text":"Real answer."}]"#, stop: "end_turn", id: "x") + "\n"

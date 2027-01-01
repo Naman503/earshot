@@ -700,7 +700,7 @@ final class TalkMode {
             case .success(let chat):
                 outgoing?.chat = chat
                 Log.write("talk chat: \(chat.id), \(chat.mode), \(Log.quote(chat.title))")
-                offer(new, name: SessionTranscript.shortName(chat.title, words: 6), mode: chat.mode, last: chat.last)
+                offer(new, name: SessionTranscript.shortName(chat.title, words: 6), mode: chat.mode, last: chat.last, isCut: chat.isStopped)
             }
         }
     }
@@ -750,12 +750,12 @@ final class TalkMode {
         offer(out, name: p.name, mode: "auto", last: "")
     }
 
-    /// Says where the words go, and asks first if they could do harm.
-    private func offer(_ out: Outgoing, name: String, mode: String, last: String) {
+    /// Says where the words go, and asks first if they could do harm. `isCut`: nobody knows what a short one answers.
+    private func offer(_ out: Outgoing, name: String, mode: String, last: String, isCut: Bool = false) {
         if outgoing == nil { outgoing = out }
         var isNew = false
         if case .new = out.target { isNew = true }
-        let check = TalkChat.check(out.text, mode: mode, last: last, found: out.found)
+        let check = TalkChat.check(out.text, mode: mode, last: last, found: out.found || isCut)
         Log.write("talk chat: asks \(check)")
         guard check != .go else {
             outgoing?.isClear = true
@@ -852,6 +852,12 @@ final class TalkMode {
             if let reply = answer.reply {
                 Log.write("talk chat: answered, \(reply.count) chars")
                 await answered(name, chat.id, text, reply, by: "chat on screen")
+                return
+            }
+            if answer.isStopped() {
+                Log.write("talk chat: stopped without an answer")
+                let words = "\(name) stopped before it answered. You can tell it to go on."
+                said(News(sentences: [words], note: "[That session stopped before the end of its answer.]\n", keeps: true, head: "\(name) stopped before it answered", session: chat.id, aloud: words, isTrouble: true))
                 return
             }
             if !arrived, Date().timeIntervalSince(began) > 10 {

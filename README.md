@@ -193,7 +193,7 @@ Reading runs entirely on your Mac. **No text, audio or telemetry leaves it**, ex
 - **Nothing happens on a four-finger tap** — check Accessibility is granted (Settings → General), and that your trackpad gesture isn't taken by the system (System Settings → Trackpad).
 - **"Couldn't find text under the pointer"** — some apps expose no accessible text; grant Screen Recording so OCR can take over.
 - **No sound** — Earshot is headphones-only by default. Connect headphones, or allow the speakers in Settings → Media.
-- **The voice is quiet next to your video** — turn on ducking (Settings → Media), or raise the volume boost.
+- **The voice is quiet next to your video** — turn on ducking (Settings → Media), or raise *Volume* in the menu bar popup; above 100% Earshot is louder than other sounds, without touching the Mac's own volume.
 - **A fresh build lost its permissions** — sign with a stable identity: `SIGN_IDENTITY=<cert> scripts/bundle.sh release`.
 
 ## 📄 License

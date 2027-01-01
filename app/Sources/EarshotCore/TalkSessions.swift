@@ -9,6 +9,8 @@ public enum TalkSessions {
         public let when: Date
         /// `nil`: it's working, or waits for an answer on its own screen.
         public var last: String?
+        /// It stopped before the end of its answer; `last` is what there is of that.
+        public var isStopped = false
         public var isOwn: Bool { !id.hasPrefix("local_") }
         /// Short enough for Claude to repeat without a mistake.
         public var key: String { String((isOwn ? id : String(id.dropFirst(6))).prefix(8)).lowercased() }
@@ -70,9 +72,10 @@ public enum TalkSessions {
         func item(_ id: String, _ title: String, _ folder: String, _ cli: String) -> Item? {
             guard let t = transcript(cli) else { return nil }
             let end = tail(t, 300_000)
-            var last: String?
-            if case .finished(_, let text) = SessionTranscript.parse(tail: end.text, partial: end.isCut).state { last = text }
-            return Item(id: id, title: title, folder: folder, when: changed(t), last: last)
+            let open = SessionTranscript.open(tail: end.text, partial: end.isCut, now: now)
+            var i = Item(id: id, title: title, folder: folder, when: changed(t), last: open?.text)
+            i.isStopped = open?.isStopped ?? false
+            return i
         }
         let records = inside(place.records).flatMap(inside).flatMap(inside).filter { $0.lastPathComponent.hasPrefix("local_") && $0.pathExtension == "json" }
         // Opened in the Claude app since: it's one of the app's now, and only that may go on with it.
@@ -122,13 +125,13 @@ public enum TalkSessions {
     static func described(_ all: [Item], now: Date = Date(), mark: String = UUID().uuidString) -> String {
         guard !all.isEmpty else { return "No session was used in the last two weeks." }
         return fenced(all.map { i in
-            let state = i.last != nil ? "done, waiting for the user" : now.timeIntervalSince(i.when) < 600 ? "working" : "stopped half-way, or waiting for an answer on its screen"
+            let state = i.isStopped ? "stopped before it answered; it can be told to go on" : i.last != nil ? "done, waiting for the user" : now.timeIntervalSince(i.when) < 600 ? "working" : "stopped half-way, or waiting for an answer on its screen"
             return "\(i.key) | \(TalkChat.plain(i.title).prefix(80)) | folder \((i.folder as NSString).lastPathComponent) | \(state) | last change \(ago(i.when, now))\(i.isOwn ? " | opened by voice" : "")"
         }.joined(separator: "\n"), mark)
     }
 
     static func detail(_ i: Item, now: Date = Date(), mark: String = UUID().uuidString) -> String {
-        fenced("\(TalkChat.plain(i.title).prefix(80)), last change \(ago(i.when, now)). " + (i.last.map { "Its last answer:\n\($0.suffix(5000))" } ?? "It hasn't finished its current turn."), mark)
+        fenced("\(TalkChat.plain(i.title).prefix(80)), last change \(ago(i.when, now)). " + (i.isStopped ? "It stopped before the end of its answer, and can be told to go on. " : "") + (i.last.map { i.isStopped && $0.isEmpty ? "It had written nothing yet." : "Its last answer:\n\($0.suffix(5000))" } ?? "It hasn't finished its current turn."), mark)
     }
 
     // MARK: Projects

@@ -27,10 +27,35 @@ public enum SessionTranscript {
         return (reader.title, reader.state, reader.automatic)
     }
 
+    /// What can be answered in a session now: its last answer, or what there is of one that stopped
+    /// before its end. nil: it's working, or waits for an answer on its own screen.
+    public static func open(tail: String, partial: Bool = false, now: Date = Date()) -> (text: String, isStopped: Bool)? {
+        var reader = Reader()
+        var lines = tail.split(separator: "\n", omittingEmptySubsequences: true)
+        if partial, !lines.isEmpty { lines.removeFirst() }
+        for line in lines { reader.add(line: Data(line.utf8)) }
+        if case .finished(_, let text) = reader.state { return (text, false) }
+        return reader.isStopped(at: now) ? (reader.unfinished, true) : nil
+    }
+
     /// Takes a transcript a line at a time, so a growing one is only read once.
     struct Reader {
         private(set) var title: String?, automatic = false, state = State.unknown
         private var replyID: String?, replyText: [String] = []
+        /// Tools that run, or wait for a permission or an answer.
+        private var tools: Set<String> = []
+        private var wasCutOff = false, lastTime: String?
+
+        var unfinished: String { replyText.joined(separator: "\n\n") }
+
+        /// The turn ended without an answer: the user or an error stopped it, or nothing came for
+        /// so long, with no tool at work, that nothing will (a reply that was held back leaves no other sign).
+        func isStopped(at now: Date) -> Bool {
+            guard state == .working else { return false }
+            if wasCutOff { return true }
+            guard tools.isEmpty, let t = lastTime.flatMap({ try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) }) else { return false }
+            return now.timeIntervalSince(t) > 600
+        }
 
         mutating func add(line: Data) {
             guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
@@ -40,10 +65,20 @@ public enum SessionTranscript {
             guard type == "assistant" || type == "user", obj["isSidechain"] as? Bool != true,
                   let message = obj["message"] as? [String: Any] else { return }
             let blocks = message["content"] as? [[String: Any]]
+            lastTime = obj["timestamp"] as? String ?? lastTime
+            for b in blocks ?? [] {
+                if b["type"] as? String == "tool_use" { tools.insert(b["id"] as? String ?? "") }
+                if b["type"] as? String == "tool_result" { tools.remove(b["tool_use_id"] as? String ?? "") }
+            }
+            wasCutOff = obj["isApiErrorMessage"] as? Bool == true
             if type == "user" {
                 // Tool results are part of the turn; anything else starts a new one.
                 if let blocks, !blocks.isEmpty, blocks.allSatisfy({ $0["type"] as? String == "tool_result" }) { return }
                 state = .working
+                tools = []
+                wasCutOff = (blocks?.first?["text"] as? String ?? message["content"] as? String ?? "").hasPrefix("[Request interrupted by user")
+                // (What was written before that is still what it said last.)
+                if wasCutOff { return }
                 replyID = nil
                 replyText = []
                 automatic = SessionTranscript.isAutomatic(obj)
