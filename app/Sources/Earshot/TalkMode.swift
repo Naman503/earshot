@@ -680,7 +680,7 @@ final class TalkMode {
                 return
             }
             guard let out = takeWords(to: item.isOwn ? .own(item) : .app(item.id)) else { return }
-            if item.isOwn { offer(out, name: item.spoken, mode: "auto", last: item.last ?? "") }
+            if item.isOwn { offer(out, name: item.spoken, mode: "auto", last: item.last ?? "", isCut: item.isStopped) }
             else if item.last == nil, Date().timeIntervalSince(item.when) < 600 { wait(out, for: item) }
             else { bringUp(out) }
         }
@@ -747,11 +747,11 @@ final class TalkMode {
             return
         }
         guard let out = takeWords(to: .new(name: p.name, folder: p.folder)) else { return }
-        offer(out, name: p.name, mode: "auto", last: "")
+        offer(out, name: p.name, mode: "auto", last: "", isCut: false)
     }
 
     /// Says where the words go, and asks first if they could do harm. `isCut`: nobody knows what a short one answers.
-    private func offer(_ out: Outgoing, name: String, mode: String, last: String, isCut: Bool = false) {
+    private func offer(_ out: Outgoing, name: String, mode: String, last: String, isCut: Bool) {
         if outgoing == nil { outgoing = out }
         var isNew = false
         if case .new = out.target { isNew = true }
