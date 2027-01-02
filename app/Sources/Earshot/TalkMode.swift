@@ -1372,7 +1372,7 @@ final class TalkMode {
         case .key: isKey = true
         case .yesNo: break
         }
-        var said = isFree ? (SpokenTurn(text) == .hush ? .no : text.contains("?") ? .other : .yes) : TalkYes(text)
+        var said = isFree ? (SpokenTurn(text) == .hush ? .no : text.contains("?") ? .other : .yes) : TalkYes(text, toSend: a.outgoing != nil)
         // A yes to a question that wasn't heard to its end is asked for again.
         if said == .yes, !a.isOpen { said = .unclear }
         Log.write("talk chat: answer \(said), \(text.count) chars")

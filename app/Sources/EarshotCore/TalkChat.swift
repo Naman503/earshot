@@ -34,7 +34,7 @@ public enum TalkChat {
     public static func sendsAgain(_ text: String) -> Bool {
         guard !text.contains("?") else { return false }
         let all = " " + text.lowercased().split { !$0.isLetter }.joined(separator: " ") + " "
-        return TalkYes(text) == .yes || [" try again ", " try it again ", " try that again "].contains(where: all.contains)
+        return TalkYes(text, toSend: true) == .yes || [" try again ", " try it again ", " try that again "].contains(where: all.contains)
             || all.range(of: #" (send|pass) (it|that|this|them|those|the message|that message|this message) "#, options: .regularExpression) != nil
     }
 
@@ -42,7 +42,7 @@ public enum TalkChat {
     public static func onlySendsAgain(_ text: String) -> Bool {
         let all = text.lowercased().split { !$0.isLetter }.joined(separator: " ")
         guard sendsAgain(text), !(" " + all + " ").contains(" and "), !(" " + all + " ").contains(" but ") else { return false }
-        return TalkYes(text) == .yes || all.range(of: #"^((okay|ok|no|yes|yeah|now|then|just|please|actually|can you|i want you to|i want to|let s) )*((send|pass) (it|them|those|the message|(that|this)( message)?)|try( it| that)? again)( on| over| along)?( to( \S+){1,6})?( now| please| instead| after all)*$"#, options: .regularExpression) != nil
+        return TalkYes(text, toSend: true) == .yes || all.range(of: #"^((okay|ok|no|yes|yeah|now|then|just|please|actually|can you|i want you to|i want to|let s) )*((send|pass) (it|them|those|the message|(that|this)( message)?)|try( it| that)? again)( on| over| along)?( to( \S+){1,6})?( now| please| instead| after all)*$"#, options: .regularExpression) != nil
     }
 
     /// Says outright that something isn't to be sent, whenever that's said.
@@ -109,6 +109,9 @@ public enum TalkChat {
         return isRisky(text) ? .again : .go
     }
 
+    /// The modes in which a chat asks, or is checked, before it does anything harmful.
+    public static let asksFirst: Set<String> = ["default", "plan", "acceptEdits", "auto", "dontAsk"]
+
     /// For the user's words on their way to a chat.
     /// `last` is what the chat said last (a “go ahead” is as risky as what it answers); `found`: these words
     /// came while Claude knows text from files or pages, which could have talked Claude into sending them.
@@ -117,7 +120,7 @@ public enum TalkChat {
         let said = text.components(separatedBy: " (Said on a voice call.").first ?? text
         var out = level(text)
         // It asks nobody before acting, or that's unknown.
-        if !["default", "plan", "acceptEdits", "auto", "dontAsk"].contains(mode) { out = max(out, .again) }
+        if !asksFirst.contains(mode) { out = max(out, .again) }
         if isAgreeing(said) { out = max(out, last.isEmpty ? .again : level(last.suffix(600))) }
         if found, isShort(said) { out = max(out, .again) }
         let end = last.suffix(600)

@@ -298,17 +298,19 @@ public enum TalkYes: Equatable, Sendable {
     private static let yesses: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "okay", "ok", "haan", "correct", "approved", "approve", "confirm", "confirmed", "absolutely", "definitely"]
     private static let going = ["go ahead", "do it", "do that", "send it", "run it", "go for it", "please do", "of course", "that's fine", "that’s fine", "sounds good"]
     /// Nothing else may be in a yes: “yes, to the other one” changes what was asked.
-    private static let fine: Set<String> = yesses.union(["go", "ahead", "do", "it", "that", "that's", "that’s", "it's", "it’s", "send", "run", "allow", "please", "of", "course", "fine", "good", "sounds", "for", "thanks", "thank", "you", "claude", "i", "right", "on", "gone", "to", "the", "this", "session", "chat", "message", "them", "now", "just", "confirm", "i'm", "i’m", "am", "want", "sending"])
+    private static let fine: Set<String> = yesses.union(["go", "ahead", "do", "it", "that", "that's", "that’s", "it's", "it’s", "send", "run", "allow", "please", "of", "course", "fine", "good", "sounds", "for", "thanks", "thank", "you", "claude", "i", "right"])
+    /// Only for “shall I send that?”. For a permission, “yes, just this one” may mean less than what was asked.
+    private static let sending: Set<String> = fine.union(["on", "gone", "to", "the", "this", "session", "chat", "message", "them", "now", "just", "confirm", "i'm", "i’m", "am", "want", "sending"])
     static let nos: Set<String> = ["no", "nope", "nah", "don't", "dont", "don’t", "stop", "cancel", "never", "not", "wait", "nahi", "hold", "leave", "forget", "hang", "can't", "can’t", "cannot", "skip"]
 
-    public init(_ text: String) {
+    public init(_ text: String, toSend: Bool = false) {
         let w = text.lowercased().split { !($0.isLetter || $0 == "'" || $0 == "’") }.map(String.init)
         guard !w.isEmpty else { self = .unclear; return }
         let all = w.joined(separator: " ")
         // “Yes, but not now” isn't one.
         // (“Why not?” asks something.)
         if w.count <= 6, w.contains(where: Self.nos.contains), !text.contains("?") || Self.nos.contains(w[0]) { self = .no }
-        else if w.count <= 8, !text.contains("?"), !["for", "of", "i", "to", "the", "this", "just", "i'm", "i’m", "am", "want", "on"].contains(w.last) || all.hasSuffix(" go on"), w.allSatisfy(Self.fine.contains), Self.yesses.contains(w[0]) || Self.going.contains(where: all.hasPrefix) { self = .yes }
+        else if w.count <= 8, !text.contains("?"), !["for", "of", "i", "to", "the", "this", "just", "i'm", "i’m", "am", "want", "on"].contains(w.last) || all.hasSuffix(" go on"), w.allSatisfy((toSend ? Self.sending : Self.fine).contains), Self.yesses.contains(w[0]) || Self.going.contains(where: all.hasPrefix) { self = .yes }
         else { self = w.count <= 2 ? .unclear : .other }
     }
 }

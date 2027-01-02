@@ -337,7 +337,8 @@ final class TalkTests: XCTestCase {
         for t in ["No, don't send that.", "Please do not pass that on.", "Cancel the message."] { XCTAssertTrue(TalkChat.forbids(t), t) }
         for t in ["No.", "Actually, what's the time?"] { XCTAssertFalse(TalkChat.forbids(t), t) }
         for t in ["Did you send it?", "Make the button blue.", "Tell Dusk to run its tests."] { XCTAssertFalse(TalkChat.sendsAgain(t), t) }
-        for t in ["Yes, please send that to the session.", "Yes, I want to send this message.", "Yeah, gone.", "Yes, go on.", "Yes, I confirm."] { XCTAssertEqual(TalkYes(t), .yes, t) }
+        for t in ["Yes, please send that to the session.", "Yes, I want to send this message.", "Yeah, gone.", "Yes, go on.", "Yes, I confirm."] { XCTAssertEqual(TalkYes(t, toSend: true), .yes, t) }
+        for t in ["Yes, just this session.", "Yes, just this now.", "Yes, send that to them."] { XCTAssertNotEqual(TalkYes(t), .yes, t) }
     }
 
     func testWhatASessionAsks() throws {

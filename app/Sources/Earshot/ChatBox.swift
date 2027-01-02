@@ -118,7 +118,7 @@ enum ChatBox {
         }
         var chat = try record(page.id)
         guard draft(in: box).isEmpty else { throw Problem("There's already something written in that chat's box, so I left it alone.") }
-        chat.attached = try attachments(box)
+        chat.attached = try attachments(page.page, box)
         if !chat.attached.isEmpty { Log.write("talk chat: attached: \(Log.quote(chat.attached.joined(separator: ", "), 120))") }
         guard let last = lastReply(chat.transcript) else {
             throw Problem("That chat is still working, or waiting for you. Ask me again when it's done.")
@@ -176,7 +176,9 @@ enum ChatBox {
               let transcript = inside(place.transcripts).map({ $0.appendingPathComponent("\(cli).jsonl") }).first(where: { fm.fileExists(atPath: $0.path) })
         else { throw Problem("I can't tell which chat that is.") }
         // (The newest is the account in use; the others are from when they last were. With an unknown mode it always asks first.)
-        let mode = o["permissionMode"] as? String ?? ""
+        // (So it does if any of them acts without asking.)
+        let modes = records.map { $0["permissionMode"] as? String ?? "" }
+        let mode = modes.allSatisfy(TalkChat.asksFirst.contains) ? modes[0] : ""
         return Chat(id: id, title: o["title"] as? String ?? "", mode: mode, transcript: transcript)
     }
 
@@ -193,7 +195,7 @@ enum ChatBox {
 
     /// What can be taken out of the box again. Only inside its own frame, the one with the Send button:
     /// what stands above that (waiting messages, suggestions) has such buttons, too.
-    private static func attachments(_ box: AXUIElement) throws -> [String] {
+    private static func attachments(_ page: AXUIElement, _ box: AXUIElement) throws -> [String] {
         func isBar(_ e: AXUIElement) throws -> Bool { try !e.all { ($0.role == "AXButton" && TalkChat.isSend($0.label)) || ($0.role == "AXPopUpButton" && $0.label == "Add") }.isEmpty }
         var e = box
         for _ in 0..<8 {
@@ -202,7 +204,14 @@ enum ChatBox {
             guard try isBar(e) else { continue }
             // (Files have a row of their own around that.)
             for _ in 0..<2 { if let up = e.element(kAXParentAttribute), up.role != "AXWebArea", (up.frame?.height ?? 999) < (box.frame?.height ?? 0) + 160 { e = up } }
-            return try e.all { $0.role == "AXButton" && $0.label.hasPrefix("Remove") }.map(\.label)
+            let inside = try e.all { $0.role == "AXButton" && $0.label.hasPrefix("Remove") }
+            guard inside.isEmpty else { return inside.map(\.label) }
+            // Just above it, it may belong to the box or not. (Waiting messages don't.)
+            guard let f = box.frame else { return [unknown] }
+            let near = CGRect(x: f.minX - 40, y: f.minY - 180, width: f.width + 80, height: f.height + 220)
+            let other = try page.all { $0.role == "AXButton" && $0.label.hasPrefix("Remove") && $0.label != "Remove from queue" && ($0.frame.map(near.intersects) ?? false) }
+            if !other.isEmpty { Log.write("talk chat: near the box: \(Log.quote(other.map(\.label).joined(separator: ", "), 120))") }
+            return other.isEmpty ? [] : [unknown]
         }
         return [unknown]
     }
