@@ -36,19 +36,40 @@ final class TalkMode {
         /// The conversation it's written down in already.
         var number: Int?
         var isRead = false, isHidden = false
+        /// The words on their way it names.
+        var about: UUID?
     }
-    /// Words on their way to a chat, until they're sent. Any word from the user before that cancels it.
+    /// Words on their way to a chat, until they're sent. A no, a stop or a correction before that cancels it.
     private struct Outgoing {
         enum Target { case screen, app(String), own(TalkSessions.Item), new(name: String, folder: String) }
-        let id = UUID(), words: String, before: [String], found: Bool, target: Target, ticket = ChatBox.Ticket()
+        let id = UUID(), words: String, before: [String], found: Bool, ticket = ChatBox.Ticket()
+        var target: Target
         var chat: ChatBox.Chat?
         /// The user is asked about it: what they say next isn't a reason to call it back.
         var isAsked = false
-        /// Nothing needs to be asked about it.
-        var isClear = false
+        /// Nothing needs to be asked about it; where it goes was being said; it's being sent.
+        var isClear = false, isBegun = false, isTold = false, isGoing = false
+        /// It isn't certain enough what these words are for: asked about in any case.
+        var mustAsk = false
+        /// Where it goes and what the chat was like (its mode, its last words) when the user said yes to this.
+        var agreed: String?
+        /// What was said about where it goes.
+        var told = ""
+        /// How often it didn't work.
+        var tries = 0
         var text: String { TalkChat.message(words, before: before) }
     }
-    private var outgoing: Outgoing? { didSet { if (outgoing == nil) != (oldValue == nil) { onChange?() } } }
+    private var outgoing: Outgoing? {
+        didSet {
+            guard (outgoing == nil) != (oldValue == nil) else { return }
+            onChange?()
+            if outgoing == nil, !queue.isEmpty { DispatchQueue.main.async { [weak self] in self?.nextInQueue() } }
+        }
+    }
+    /// More words to pass on, once those before them are gone.
+    private var queue: [Outgoing] = []
+    /// Called back or turned down. They only go after all when the user says so (“okay, send it”).
+    private var pulled: [Outgoing] = []
     /// What the user said last and before that, without what went to a chat or was called back; and whether findings ever went along.
     private var current = "", earlier: [String] = [], withFindings = false
     /// This turn called a message back.
@@ -71,13 +92,13 @@ final class TalkMode {
         var isBegun = false, isOpen = false, tries = 0
         let then: @MainActor (Answer) -> Void
     }
-    private var asks: [Ask] = []
+    private var asks: [Ask] = [] { didSet { if asks.first?.id != oldValue.first?.id || asks.first?.isOpen != oldValue.first?.isOpen { showQuestion() } } }
     /// Requests of sessions opened by voice, not answered yet: they outlast the conversation.
     private var requests: [(session: TalkOwn.Session, ask: TalkAsk, when: Date)] = []
     /// What those sessions had to say while no conversation was on.
     private var unheard: [News] = []
     /// Words for a session that's still busy.
-    private var later: [(id: UUID, name: String, words: String)] = []
+    private var later: [(out: Outgoing, name: String, since: Date)] = []
     /// The microphone is off and the conversation goes on when it's on again: with what was said before.
     private(set) var isPaused = false
     private var before: [TalkTask.Line] = [], recap = ""
@@ -85,8 +106,8 @@ final class TalkMode {
     private var closing: (pause: Bool, since: Date, again: Bool)?
     /// It can hear the user.
     var isListening: Bool { isOn && closing == nil }
-    /// Called back by the words being said right now; and Claude hadn't said anything to the ones before.
-    private var pulledOut: Outgoing?, cutThinking = false, resending = false
+    /// Claude hadn't said anything yet to the words before those being said right now.
+    private var cutThinking = false, resending = false
     /// A yes waits a moment for the rest of the sentence.
     private var settling = false
     /// Sessions being looked up.
@@ -98,8 +119,6 @@ final class TalkMode {
     private var lastWords = Date()
     /// Something was heard since the user last spoke.
     private var repliedAloud = false
-    /// What a message said that was just called back.
-    private var pulledBack = ""
     /// An answer is being read, and whether this turn cut into that, or into any speech.
     private var readingNews = false, cutNews = false, cutVoice = false
     /// Goes up with everything sent; each can be handed over once.
@@ -143,6 +162,7 @@ final class TalkMode {
         brain.onEvent = { [weak self] in self?.claude($0) }
         work.onEvent = { [weak self] in self?.worked($0) }
         own.onEvent = { [weak self] in self?.owned($0) }
+        pill.onAnswer = { [weak self] id, yes in self?.pressed(id, yes: yes) }
         pill.onEnd = { [weak self] in self?.finishTalk() }
         pill.onMic = { [weak self] in
             guard let self else { return }
@@ -225,6 +245,7 @@ final class TalkMode {
         recap = isPaused ? TalkTask.recap(before) : ""
         if !isPaused {
             earlier = []
+            pulled = []
             withFindings = false
         } else { withFindings = withFindings || before.contains { $0.from == .work } }
         if isPaused, !current.isEmpty { earlier = (earlier + [current]).suffix(4) }
@@ -232,7 +253,6 @@ final class TalkMode {
         calledBack = false
         callingBack = false
         closing = nil
-        pulledOut = nil
         cutThinking = false
         settling = false
         looking = 0
@@ -401,17 +421,10 @@ final class TalkMode {
         if spoken { closeEars() } else { ears?.finish() }
         Log.write("talk: microphone off")
         if spoken {
-            let out = pulledOut, goes = out != nil || cutThinking && pause
+            let resends = cutThinking && pause
+            let goes = resends || outgoing?.isAsked == false || !queue.isEmpty
             say((pause ? "Microphone off." : "Hanging up.") + (goes ? " I'll show you when it's done." : goingOn.map { " \($0) goes on. I'll show you when it's done." } ?? ""))
-            if let out {
-                news.removeAll { $0.sentences == ["Not sent."] }
-                earlier = out.before
-                var again = Outgoing(words: out.words, before: out.before, found: out.found, target: out.target)
-                again.chat = out.chat
-                again.isClear = true
-                outgoing = again
-                send(again.id)
-            } else if goes {
+            if resends {
                 let words = current
                 current = ""
                 resending = true
@@ -419,7 +432,6 @@ final class TalkMode {
                 resending = false
             }
         }
-        pulledOut = nil
         onChange?()
         showPhase()
         closeWhenDone(talkID)
@@ -439,7 +451,7 @@ final class TalkMode {
             if self.ears != nil, since > 0.5, self.flow.phase != .hearing || since > 15 { self.closeEars() }
             // (A question can't be answered now: it goes on a card.)
             let isDone = self.ears == nil && self.flow.isFree && !self.voice.isSpeaking && !self.news.contains { !$0.isAsking }
-                && (self.outgoing == nil || self.outgoing?.isAsked == true) && self.looking == 0 && !self.settling
+                && (self.outgoing == nil ? self.queue.isEmpty : self.outgoing?.isAsked == true) && self.looking == 0 && !self.settling
             guard isDone || since > 60 else { self.closeWhenDone(id); return }
             if !isDone { Log.write("talk: gave up finishing") }
             self.end(pause: c.pause)
@@ -456,9 +468,14 @@ final class TalkMode {
             earlier = (earlier + [out.words]).suffix(4)
             keep(News(sentences: ["I didn't send this: \(out.words)"], note: "[The user's last request was not sent.]\n", keeps: true, head: "Not sent", aloud: "I didn't send this: \(out.words)", isTrouble: true))
         }
+        for q in queue {
+            earlier = (earlier + [q.words]).suffix(4)
+            keep(News(sentences: ["I didn't send this: \(q.words)"], note: "[The user's request “\(TalkTask.inert(String(q.words.prefix(200))))” was not sent.]\n", keeps: true, head: "Not sent", aloud: "I didn't send this: \(q.words)", isTrouble: true))
+        }
+        queue = []
         outgoing = nil
         for l in later {
-            earlier = (earlier + [l.words]).suffix(4)
+            earlier = (earlier + [l.out.words]).suffix(4)
             keep(News(sentences: ["I didn't pass your words on to \(l.name): it was still busy when the microphone went off."], note: "[The user's words for “\(TalkTask.inert(l.name))” were not sent.]\n",
                       head: "Not passed on to \(l.name)", aloud: "I didn't pass your words on to \(l.name): it was still busy.", isTrouble: true))
         }
@@ -476,16 +493,21 @@ final class TalkMode {
         case .partial(let text):
             lastActive = Date()
             line = text
-            if SpokenTurn(text) != .nothing { callBack() }
+            // (Nothing is sent while they speak: what they mean is clear at the end.)
             take(.partial(text))
         case .final(let text, let timing):
             turn = Turn(timing: timing, chars: text.count, sent: Date())
             if SpokenTurn(text) != .say { Log.write("talk: heard \(SpokenTurn(text)), \(text.count) chars") }
             line = text
-            defer { cutNews = false; cutVoice = false; calledBack = false; pulledOut = nil; cutThinking = false }
+            defer { cutNews = false; cutVoice = false; calledBack = false; cutThinking = false }
             if outgoing?.isAsked == true { outgoing?.ticket.hold(false) }
-            if answers(text) { return }
-            if SpokenTurn(text) != .nothing { callBack() }
+            if answers(text) {
+                outgoing?.ticket.hold(false)
+                return
+            }
+            // (Also what's still being looked up.)
+            if TalkTask.isStop(text) { handed = sends }
+            if TalkChat.callsBack(text) { callBack(text) }
             outgoing?.ticket.hold(false)
             if calledBack, TalkTask.isStop(text) || SpokenTurn(text) == .hush {
                 take(.forget(note: ""))
@@ -510,11 +532,11 @@ final class TalkMode {
             take(.final(text))
             if SpokenTurn(text) == .hush { brain.forget() }
         case .missed:
+            // (It may have been a no.)
             callBack()
             outgoing?.ticket.hold(false)
             calledBack = false
-            pulledOut = nil
-            cutThinking = false
+                cutThinking = false
             take(.final(""))
             if closing != nil {
                 keep(News(sentences: ["I didn't catch the last thing you said."], note: "", keeps: true, head: "I didn't catch the last thing you said", isTrouble: true))
@@ -651,11 +673,14 @@ final class TalkMode {
             tell(["Sending to sessions is switched off in Settings."], note: "[That was not sent.]\n")
             return nil
         }
-        guard outgoing == nil else {
-            tell(["Something is still on its way. Ask again in a moment."], note: "[That was not sent: another message is on its way.]\n")
-            return nil
+        var new = Outgoing(words: current, before: earlier, found: withFindings, target: target)
+        if !pulled.isEmpty, TalkChat.sendsAgain(current) {
+            // “Okay, send it”: what was called back, and said back to them first.
+            let old = pulled.map(\.words) + (TalkChat.onlySendsAgain(current) ? [] : [current])
+            new = Outgoing(words: old.joined(separator: " "), before: pulled[0].before, found: withFindings || pulled.contains(where: \.found), target: target)
+            new.mustAsk = true
         }
-        let new = Outgoing(words: current, before: earlier, found: withFindings, target: target)
+        pulled = []
         current = ""
         earlier = []
         return new
@@ -664,7 +689,19 @@ final class TalkMode {
     private func tellSession(_ key: String) {
         guard let place = brain.place else { return }
         guard !key.trimmingCharacters(in: .whitespaces).isEmpty else {
-            if let out = takeWords(to: .screen) { bringUp(out) }
+            guard handed != sends else { return }
+            let call = talkID, mine = sends
+            // (Something else that's being sent may have brought up another chat meanwhile.)
+            let isUnsure = outgoing != nil || !queue.isEmpty
+            looking += 1
+            Task {
+                defer { if call == talkID { looking -= 1 } }
+                // The one they see now, whatever is on screen when its turn comes.
+                let id = await Task.detached { ChatBox.front() }.value
+                guard call == talkID, mine == sends, var out = takeWords(to: id.map { .app($0) } ?? .screen) else { return }
+                out.mustAsk = out.mustAsk || isUnsure
+                start(out)
+            }
             return
         }
         guard handed != sends else { return }
@@ -680,15 +717,46 @@ final class TalkMode {
                 return
             }
             guard let out = takeWords(to: item.isOwn ? .own(item) : .app(item.id)) else { return }
-            if item.isOwn { offer(out, name: item.spoken, mode: "auto", last: item.last ?? "", isCut: item.isStopped) }
-            else if item.last == nil, Date().timeIntervalSince(item.when) < 600 { wait(out, for: item) }
-            else { bringUp(out) }
+            start(out)
+        }
+    }
+
+    private func start(_ out: Outgoing) {
+        queue.append(out)
+        nextInQueue()
+    }
+
+    private func nextInQueue() {
+        guard isOn, outgoing == nil, !queue.isEmpty else { return }
+        launch(queue.removeFirst())
+    }
+
+    /// With its session as it is now: it may have gone on since it was asked for.
+    private func launch(_ out: Outgoing) {
+        outgoing = out
+        let id: String
+        switch out.target {
+        case .screen: bringUp(out); return
+        case .new(let name, _): offer(out, to: name, name: name, mode: "auto", last: "", isCut: false); return
+        case .app(let it): id = it
+        case .own(let item): id = item.id
+        }
+        guard let place = brain.place else { notSent("I can't get at your sessions right now.", out); return }
+        Task {
+            let now = await Task.detached { TalkSessions.find(id, in: TalkSessions.list(place)) }.value
+            guard outgoing?.id == out.id else { return }
+            if case .own(let old) = out.target {
+                let item = now ?? old
+                offer(out, to: id, name: item.spoken, mode: "auto", last: item.last ?? "", isCut: item.isStopped)
+            } else if let now, now.last == nil, Date().timeIntervalSince(now.when) < 600 {
+                outgoing = nil
+                wait(out, for: now)
+            } else { bringUp(out) }
         }
     }
 
     /// A chat in the Claude app: found, and brought up if it isn't on screen.
     private func bringUp(_ new: Outgoing) {
-        outgoing = new
         Log.write("talk chat: \(Log.quote(new.text, 120))")
         var id: String?
         if case .app(let wanted) = new.target { id = wanted }
@@ -700,7 +768,7 @@ final class TalkMode {
             case .success(let chat):
                 outgoing?.chat = chat
                 Log.write("talk chat: \(chat.id), \(chat.mode), \(Log.quote(chat.title))")
-                offer(new, name: SessionTranscript.shortName(chat.title, words: 6), mode: chat.mode, last: chat.last, isCut: chat.isStopped)
+                offer(new, to: chat.id, name: SessionTranscript.shortName(chat.title, words: 6), mode: chat.mode, last: chat.last, isCut: chat.isStopped)
             }
         }
     }
@@ -709,6 +777,7 @@ final class TalkMode {
     @discardableResult
     private func dropLater() -> Bool {
         guard !later.isEmpty else { return false }
+        pulled = later.map(\.out)
         later = []
         tell(["I won't pass that on."], note: "[The words that waited for a busy session were dropped.]\n")
         return true
@@ -717,20 +786,20 @@ final class TalkMode {
     /// It's in the middle of something: the words go once that's done.
     private func wait(_ out: Outgoing, for item: TalkSessions.Item) {
         guard let place = brain.place else { return }
-        later.append((out.id, item.spoken, out.words))
+        later.append((out, item.spoken, Date()))
         tell(["\(item.spoken) is still working. I'll pass it on when it's done."], note: "[The user's words wait until that session is done.]\n")
         let call = talkID
         Task {
             let began = Date()
-            while call == talkID, later.contains(where: { $0.id == out.id }), Date().timeIntervalSince(began) < Self.longestChat {
+            while call == talkID, later.contains(where: { $0.out.id == out.id }), Date().timeIntervalSince(began) < Self.longestChat {
                 try? await Task.sleep(nanoseconds: 4_000_000_000)
                 let now = await Task.detached { TalkSessions.find(item.id, in: TalkSessions.list(place)) }.value
-                guard call == talkID, later.contains(where: { $0.id == out.id }), now?.last != nil, outgoing == nil, asks.isEmpty, flow.isFree else { continue }
-                later.removeAll { $0.id == out.id }
-                bringUp(out)
+                guard call == talkID, later.contains(where: { $0.out.id == out.id }), now?.last != nil, outgoing == nil, asks.isEmpty, flow.isFree else { continue }
+                later.removeAll { $0.out.id == out.id }
+                start(out)
                 return
             }
-            if call == talkID, later.contains(where: { $0.id == out.id }) { later.removeAll { $0.id == out.id }; notSent("\(item.spoken) never finished, so I didn't pass that on.", out) }
+            if call == talkID, later.contains(where: { $0.out.id == out.id }) { later.removeAll { $0.out.id == out.id }; notSent("\(item.spoken) never finished, so I didn't pass that on.", out) }
         }
     }
 
@@ -747,44 +816,65 @@ final class TalkMode {
             return
         }
         guard let out = takeWords(to: .new(name: p.name, folder: p.folder)) else { return }
-        offer(out, name: p.name, mode: "auto", last: "", isCut: false)
+        start(out)
     }
 
     /// Says where the words go, and asks first if they could do harm. `isCut`: nobody knows what a short one answers.
-    private func offer(_ out: Outgoing, name: String, mode: String, last: String, isCut: Bool) {
-        if outgoing == nil { outgoing = out }
+    private func offer(_ out: Outgoing, to id: String, name: String, mode: String, last: String, isCut: Bool) {
         var isNew = false
         if case .new = out.target { isNew = true }
-        let check = TalkChat.check(out.text, mode: mode, last: last, found: out.found || isCut)
+        var check = TalkChat.check(out.text, mode: mode, last: last, found: out.found || isCut)
+        if out.mustAsk { check = max(check, .again) }
         Log.write("talk chat: asks \(check)")
-        guard check != .go else {
+        let attached = outgoing?.chat?.attached ?? []
+        if !attached.isEmpty { check = max(check, .again) }
+        // (A yes still counts when sending it didn't work the first time, unless anything about the chat changed since.)
+        let state = ([id, mode, last] + attached).joined(separator: "\n")
+        if check == .go || check == .again && out.agreed == state {
             outgoing?.isClear = true
-            tell([isNew ? "Opening a new session in \(name)." : "Sending it to \(name)."], note: "", heard: { [weak self] in
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.secondThoughts) { self?.sendUnlessSpeaking(out.id) }
-            })
+            announce(out.id, isNew ? "Opening a new session in \(name)." : "Sending it to \(name).")
             return
         }
         outgoing?.isAsked = true
         // Said back: it may have been misheard.
         let more = out.text.hasPrefix(TalkChat.message(out.words, before: []) + " (Said on") ? " Along with what you said before that: \(out.before.suffix(2).joined(separator: " Then: "))" : ""
-        let what = "You said: \(out.words)\(more)"
+        let what = "You said: \(out.words)\(more)" + (attached.isEmpty ? "" : attached == [ChatBox.unknown] ? " I can't tell if something is attached in that chat's box." : " Something is attached in that chat's box already, and would go along.")
         let where_ = isNew ? "Shall I start a new session in \(name) with that?" : "Shall I send that to \(name)?"
         var ask = Ask(question: check == .key ? [what, "For that I need the Return key. Hold it down, or say no."] : [what, where_],
                 kind: check == .key ? .key(full: out.text, title: name) : .yesNo) { [weak self] in
             guard let self, self.outgoing?.id == out.id else { return }
-            // From here on any word calls it back again.
+            // From here on a no calls it back again.
             self.outgoing?.isAsked = false
-            if case .yes = $0 { self.send(out.id) } else { self.notSent("Not sent.") }
+            if case .yes = $0 {
+                self.outgoing?.agreed = state
+                self.send(out.id)
+            } else {
+                self.pulled = [out]
+                self.notSent("Not sent.")
+            }
         }
         ask.outgoing = out.id
         put(ask)
+    }
+
+    /// Nothing goes before its name was heard to the end.
+    private func announce(_ id: UUID, _ what: String) {
+        outgoing?.told = what
+        outgoing?.isBegun = false
+        var n = News(sentences: [what], note: "", began: { [weak self] in if self?.outgoing?.id == id { self?.outgoing?.isBegun = true } }, heard: { [weak self] in
+            guard let self, self.outgoing?.id == id else { return }
+            self.outgoing?.isTold = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.secondThoughts) { self.sendUnlessSpeaking(id) }
+        })
+        n.about = id
+        tell(n)
     }
 
     /// A sound may still turn out to be words.
     private func sendUnlessSpeaking(_ id: UUID, tries: Int = 0) {
         guard outgoing?.id == id else { return }
         guard flow.phase != .hearing else {
-            guard tries < 20 else { cancelSending(); return }
+            guard tries < 80 else { cancelSending(); return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.sendUnlessSpeaking(id, tries: tries + 1) }
             return
         }
@@ -792,20 +882,26 @@ final class TalkMode {
     }
 
     private func send(_ id: UUID) {
-        guard let out = outgoing, out.id == id else { return }
+        guard let out = outgoing, out.id == id, !out.isGoing else { return }
+        outgoing?.isGoing = true
         guard maySend else { cancelSending(); return }
         switch out.target {
         case .screen, .app: if let chat = out.chat { send(out, to: chat) }
         case .own(let item):
             outgoing = nil
-            guard !isTheApps(item.id) else { notSent("That one is open in the Claude app now. Say it once more and I'll send it there.", out); return }
+            guard !isTheApps(item.id) else {
+                var there = out
+                there.target = .app("local_" + item.id)
+                notSent("That one is open in the Claude app now.", there)
+                return
+            }
             guard own.tell(out.text, id: item.id) else { notSent("I couldn't pick that session up again.", out); return }
             tell(["Sent."], note: "[The user's words went to the session “\(TalkTask.inert(item.spoken))”.]\n", session: item.id)
         case .new(let name, let folder):
             outgoing = nil
             let title = "\(name): \(out.words.split(separator: " ").prefix(6).joined(separator: " "))"
             guard let s = own.open(out.text, name: title, folder: folder) else {
-                tell(["I couldn't start a session there."], note: "[No session was opened.]\n")
+                notSent("I couldn't start a session there.", out)
                 return
             }
             tell(["It's working on it."], note: "[A new session in \(name) has the user's words and is working.]\n", session: s.id)
@@ -821,16 +917,17 @@ final class TalkMode {
             // (Called back, or the conversation is over: that was said already.)
             let isMine = call == talkID && outgoing?.id == id
             guard case .success(let end) = sent else {
-                if isMine, case .failure(let p) = sent { notSent(p.words, out) }
+                if isMine, case .failure(let p) = sent { notSent(p.words, out, isWritten: p.isWritten) }
                 return
             }
-            if isMine { outgoing = nil }
-            await follow(chat, text, from: end)
+            // (The next one goes once this one shows: until then the chat seems to be free.)
+            await follow(chat, text, from: end) { if self.outgoing?.id == id { self.outgoing = nil } }
         }
     }
 
     /// Waits for the chat's answer, also when the conversation is over by then.
-    private func follow(_ chat: ChatBox.Chat, _ text: String, from start: UInt64) async {
+    private func follow(_ chat: ChatBox.Chat, _ text: String, from start: UInt64, shown: @MainActor () -> Void) async {
+        defer { shown() }
         let name = SessionTranscript.shortName(chat.title, words: 6), began = Date(), call = talkID
         awaited = (began, name)
         defer { if awaited?.since == began { awaited = nil; showPhase() } }
@@ -846,6 +943,7 @@ final class TalkMode {
             }.value
             if answer.arrived, !arrived {
                 arrived = true
+                shown()
                 Log.write("talk chat: arrived after \(String(format: "%.1f", Date().timeIntervalSince(began))) s")
                 if call == talkID { tell(["Sent."], note: "[The user's words were sent to the chat “\(TalkTask.inert(chat.title))”, which is working on it.]\n", session: chat.id) }
             }
@@ -883,31 +981,80 @@ final class TalkMode {
                   head: "\(name) answered", session: session, aloud: SessionTranscript.speakable(reply)))
     }
 
-    /// `out`: it could still be sent later (“try again”), so those words count as said before.
-    private func notSent(_ why: String, _ out: Outgoing? = nil) {
-        if out == nil || outgoing?.id == out?.id { outgoing = nil }
-        if let out { earlier = out.before + [out.words] + earlier }
+    /// `out`: it's still wanted, so it's tried again on a yes. `isWritten`: it only has to be sent by hand.
+    private func notSent(_ why: String, _ out: Outgoing? = nil, isWritten: Bool = false) {
+        let isMine = out == nil || outgoing?.id == out?.id
         Log.write("talk chat: not sent: \(Log.quote(why, 120))")
-        tell([why], note: "[The user's words were not sent to the chat.]\n")
+        let note = "[The user's words were not sent to the chat.]\n"
+        guard let out else {
+            outgoing = nil
+            tell([why], note: note)
+            return
+        }
+        var id: String?
+        switch out.target {
+        case .app(let it): id = it
+        case .own(let item): id = item.id
+        case .screen: id = out.chat?.id
+        case .new: break
+        }
+        func leave(_ why: String) {
+            if !isWritten { pulled = [out] }
+            if isMine { outgoing = nil }
+            if closing != nil {
+                keep(News(sentences: [why], note: note, keeps: true, head: isWritten ? "Press Return in that chat" : "Not sent", session: id, aloud: why, isTrouble: true))
+            } else { tell([why], note: isWritten ? "[The user's words are in the chat's box; they still have to press Return there.]\n" : note, session: id) }
+        }
+        guard !isWritten, closing == nil, isMine || outgoing == nil, out.tries < 3 else { leave(why); return }
+        // (New: the old one may have been cancelled for good.)
+        var again = Outgoing(words: out.words, before: out.before, found: out.found, target: out.target)
+        // (The same chat, whatever is on screen by then.)
+        if case .screen = out.target, let chat = out.chat ?? outgoing?.chat { again.target = .app(chat.id) }
+        again.mustAsk = out.mustAsk
+        again.tries = out.tries + 1
+        again.agreed = out.agreed
+        again.isAsked = true
+        outgoing = again
+        var ask = Ask(question: [why, "Shall I try again?"], kind: .yesNo) { [weak self] in
+            guard let self, self.outgoing?.id == again.id else { return }
+            guard case .yes = $0 else { leave("Okay, I left it."); self.outgoing = nil; return }
+            var next = again
+            next.isAsked = false
+            self.queue.insert(next, at: 0)
+            self.outgoing = nil
+        }
+        ask.outgoing = again.id
+        put(ask)
     }
 
-    /// The user said something, or pressed Esc, before it went out.
-    private func cancelSending() {
-        // Too late once Send was pressed; then it says so.
-        guard let out = outgoing, out.ticket.cancel() else { return }
-        afterReading = nil
-        dropAsks { $0.outgoing == out.id }
-        if outgoing != nil { notSent("Not sent.") }
+    /// The user said no, or pressed Esc, before it went out. That goes for everything that waits behind it, too.
+    @discardableResult
+    private func cancelSending() -> Bool {
+        var gone = queue
+        queue = []
+        let isLate = outgoing.map { !$0.ticket.cancel() } ?? false
+        if let out = outgoing, !isLate {
+            afterReading = nil
+            news.removeAll { $0.about == out.id }
+            gone.insert(out, at: 0)
+            outgoing = nil
+            dropAsks { $0.outgoing == out.id }
+        }
+        guard !gone.isEmpty else { return false }
+        pulled = gone
+        // (Once Send was pressed it's too late for that one; then it says so.)
+        let why = isLate ? "I didn't send what was waiting." : gone.count > 1 ? "I didn't send any of that." : "Not sent."
+        Log.write("talk chat: not sent: \(gone.count) called back")
+        tell([why], note: "[The user's words were not sent. If they want that after all, use the same tool again.]\n")
+        return true
     }
 
     /// The same, by speaking: those words aren't a request to go along with the next one.
-    private func callBack() {
-        guard let out = outgoing, !out.isAsked else { return }
-        calledBack = true
-        pulledBack = out.words
-        cancelSending()
-        // (Not when it was too late for that.)
-        if out.isClear, outgoing == nil { pulledOut = out }
+    private func callBack(_ text: String = "") {
+        guard outgoing?.isAsked != true else { return }
+        calledBack = cancelSending()
+        // (A “no” long after it was said to wait is about something else.)
+        if !calledBack, let last = later.last, TalkChat.forbids(text) || Date().timeIntervalSince(last.since) < 15 { calledBack = dropLater() }
     }
 
     private nonisolated static func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async -> Result<T, ChatBox.Problem> {
@@ -1158,6 +1305,30 @@ final class TalkMode {
         if asks[0].tries > 4 { finish(.no) } else { askNow(first) }
     }
 
+    /// Yes or No was pressed on screen.
+    private func pressed(_ id: UUID, yes: Bool) {
+        guard let a = asks.first, a.id == id, case .yesNo = a.kind, !yes || !question(a).waits else { return }
+        Log.write("talk chat: pressed \(yes ? "yes" : "no")")
+        lastActive = Date()
+        answered += 1
+        settling = false
+        history.add(.you, yes ? "Yes" : "No")
+        lines.append(.init(.user, yes ? "Yes." : "No."))
+        // (The rest of the question needn't be heard.)
+        if a.isBegun, !a.isOpen { take(.hush) }
+        finish(yes ? .yes("") : .no)
+    }
+
+    /// The question on screen, with its buttons, until it's answered.
+    private func showQuestion() {
+        guard isOn, closing == nil, !hangingUp, let a = asks.first, case .yesNo = a.kind else { pill.ask(nil); return }
+        pill.ask(question(a))
+    }
+
+    private func question(_ a: Ask) -> TalkPill.Question {
+        .init(id: a.id, text: a.question.dropLast().joined(separator: " "), question: a.question.last ?? "", isHeard: a.isOpen)
+    }
+
     /// Not needed any more, without an answer.
     private func dropAsks(_ which: (Ask) -> Bool) {
         let first = asks.first?.id
@@ -1206,7 +1377,9 @@ final class TalkMode {
         if said == .yes, !a.isOpen { said = .unclear }
         Log.write("talk chat: answer \(said), \(text.count) chars")
         answered += 1
-        if said == .other, let out = a.outgoing, !text.contains("?") {
+        // “I want you to send that”: means this question, though it may name another chat.
+        if said == .other, a.outgoing != nil, TalkChat.isShort(text), TalkChat.sendsAgain(text), !TalkChat.callsBack(text, asked: true) { said = .unclear }
+        if said == .other, let out = a.outgoing, TalkChat.callsBack(text, asked: true) {
             // They want something else than what was asked.
             if outgoing?.id == out { cancelSending() }
             return false
@@ -1290,6 +1463,8 @@ final class TalkMode {
             cutNews = readingNews
             readingNews = false
             afterReading = nil
+            // Its name was cut off: once more when it's quiet, unless what they say stops it.
+            if let out = outgoing, out.isClear, out.isBegun, !out.isTold, !out.isGoing { announce(out.id, out.told) }
             brain.interrupt()
             voice.drop()
             cutter = SentenceCutter()
@@ -1306,10 +1481,7 @@ final class TalkMode {
                 history.add(.you, flow.lastSaid)
             }
             // Said in pieces, with a pause between: one request.
-            if calledBack, TalkChat.goesOn(flow.lastSaid) {
-                current = pulledBack + " " + flow.lastSaid
-                calledBack = false
-            } else if !current.isEmpty, !repliedAloud, !calledBack, !callingBack {
+            if !current.isEmpty, !repliedAloud, !calledBack, !callingBack {
                 current += " " + flow.lastSaid
             } else {
                 if !current.isEmpty { earlier = (earlier + [current]).suffix(4) }
@@ -1358,13 +1530,12 @@ final class TalkMode {
         afterReading = nil
         guard let then else { return }
         // The chat's name wasn't heard: then nothing goes there.
-        if !voice.missedSome { then() } else if asks.isEmpty { cancelSending() } else { askAgain() }
+        if !voice.missedSome { then() } else if asks.isEmpty || outgoing.map({ $0.isClear && $0.isBegun && !$0.isTold }) == true { cancelSending() } else { askAgain() }
     }
 
     /// Stops the reply (Esc).
     func hush() {
         Log.write("talk: hushed")
-        pulledOut = nil
         cutThinking = false
         cancelSending()
         dropLater()
@@ -1390,6 +1561,7 @@ final class TalkMode {
     // MARK: On screen
 
     private func showPhase() {
+        showQuestion()
         if closing != nil { pill.showOff("Microphone off\nFinishing what you asked"); return }
         guard isOn else {
             if isPaused { pill.showOff("Microphone off" + (goingOn.map { "\n\(Self.capital($0)) is working" } ?? "")) }
@@ -1463,6 +1635,7 @@ final class TalkMode {
                 case "killclaude": brain.testKill()
                 case "end": end()
                 case "mic": micOff(pause: true)
+                case "yes", "no": if let a = asks.first { pressed(a.id, yes: step == "yes") }
                 case "untiloff": if !(await until(70) { !self.isOn }) { Log.write("talk-test: NEVER off") }
                 case "finish": finishTalk()
                 case "untilcard": if !(await until(150) { self.cards.count > 0 }) { Log.write("talk-test: NEVER a card") }
@@ -1496,6 +1669,9 @@ final class TalkMode {
                               (.speaking, "What's the difference between a thread and a process?")] {
             pill.save(phase, text, to: folder.appendingPathComponent("talk-\(phase.rawValue).png"))
         }
+        pill.ask(.init(id: UUID(), text: "You said: Handy, check the logs and improve anything that's missing. Something is attached in that chat's box already, and would go along.", question: "Shall I send that to Handy daily health check?", isHeard: false))
+        pill.save(.listening, "Listening", to: folder.appendingPathComponent("talk-question.png"))
+        pill.ask(nil)
         pill.save(.listening, "Microphone off\nWingbar is working", off: true, to: folder.appendingPathComponent("talk-off.png"))
         cards.save([.init(id: "1", kind: .asks, title: "Homebase needs your answer", text: "Wants to run: git push origin dev", session: "a", when: Date()),
                     .init(id: "2", kind: .answer, title: "Wingbar answered", text: "The new icon is in place and the build passes. I also made the menu bar version a little bolder so it reads well on dark wallpapers.", session: "local_b", when: Date().addingTimeInterval(-300)),

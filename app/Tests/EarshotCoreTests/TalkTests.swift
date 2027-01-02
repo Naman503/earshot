@@ -326,8 +326,18 @@ final class TalkTests: XCTestCase {
     }
 
     func testARequestSaidInPieces() {
-        for t in ["And then run the tests.", "Then write it down.", "Have it ask me first."] { XCTAssertTrue(TalkChat.goesOn(t), t) }
-        for t in ["No, the other one.", "And don't.", "What time is it?", "Actually, leave it."] { XCTAssertFalse(TalkChat.goesOn(t), t) }
+        // On its way: only a no, a stop or a correction takes it back.
+        for t in ["No.", "No, don't send that.", "Stop.", "Cancel that.", "Wait, not yet.", "Send it to Dusk instead.", "Actually, leave it.", "Can you not send that?", "Sorry, I meant Wingbar."] { XCTAssertTrue(TalkChat.callsBack(t), t) }
+        for t in ["Which habit is checking?", "How the app checking works.", "Yeah, gone.", "Okay.", "Why not?", "So how long does that take?", "Yes, go ahead.", "It's for the phone that is not charging."] { XCTAssertFalse(TalkChat.callsBack(t), t) }
+        for t in ["Yes, send it to Dusk instead.", "Yeah, to the other one.", "Do it later."] { XCTAssertTrue(TalkChat.callsBack(t, asked: true), t) }
+        for t in ["That's the wrong chat.", "Not that, the other one."] { XCTAssertTrue(TalkChat.callsBack(t), t) }
+        for t in ["Okay, send it.", "Yes, go ahead.", "Try again.", "No, send it to Dusk instead.", "Pass that on to Wingbar."] { XCTAssertTrue(TalkChat.sendsAgain(t), t) }
+        for t in ["Okay, send it.", "Okay, send it to the chat after all.", "No, send it to Dusk instead.", "Try again."] { XCTAssertTrue(TalkChat.onlySendsAgain(t), t) }
+        for t in ["No, tell it to run the tests.", "Send it to Dusk and make it blue.", "Send that email draft back."] { XCTAssertFalse(TalkChat.onlySendsAgain(t), t) }
+        for t in ["No, don't send that.", "Please do not pass that on.", "Cancel the message."] { XCTAssertTrue(TalkChat.forbids(t), t) }
+        for t in ["No.", "Actually, what's the time?"] { XCTAssertFalse(TalkChat.forbids(t), t) }
+        for t in ["Did you send it?", "Make the button blue.", "Tell Dusk to run its tests."] { XCTAssertFalse(TalkChat.sendsAgain(t), t) }
+        for t in ["Yes, please send that to the session.", "Yes, I want to send this message.", "Yeah, gone.", "Yes, go on.", "Yes, I confirm."] { XCTAssertEqual(TalkYes(t), .yes, t) }
     }
 
     func testWhatASessionAsks() throws {

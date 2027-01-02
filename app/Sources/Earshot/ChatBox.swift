@@ -12,9 +12,16 @@ enum ChatBox {
         var last = ""
         /// It stopped before the end of its answer.
         var isStopped = false
+        /// What's attached in its box already, and would go along.
+        var attached: [String] = []
     }
     /// Why it wasn't sent, as it's said aloud.
-    struct Problem: Error { let words: String; init(_ words: String) { self.words = words } }
+    struct Problem: Error {
+        let words: String
+        /// The words are in the chat's box; only Send wasn't pressed.
+        var isWritten = false
+        init(_ words: String, isWritten: Bool = false) { self.words = words; self.isWritten = isWritten }
+    }
 
     /// Lets go of a message until the very moment Send is pressed.
     final class Ticket: @unchecked Sendable {
@@ -27,7 +34,7 @@ enum ChatBox {
         func hold(_ on: Bool) { lock.withLock { held = on } }
         /// Waits for that to be over; a sound that goes on and on is a no.
         fileprivate func waitForQuiet() {
-            for _ in 0..<100 where lock.withLock({ held && !cancelled }) { usleep(50_000) }
+            for _ in 0..<300 where lock.withLock({ held && !cancelled }) { usleep(50_000) }
         }
         /// The last word on it: true once, and no cancelling after that.
         fileprivate func press() -> Bool { lock.withLock { if !cancelled, !held { pressed = true }; return pressed } }
@@ -54,14 +61,31 @@ enum ChatBox {
         // (An id is letters, digits, "_" and "-" only: it was checked against its record.)
         if let link = place.link, let url = URL(string: link + id) { NSWorkspace.shared.open(url) }
         var last: Error = Problem("I couldn't bring that session up in Claude.")
+        var there = 0
         for _ in 0..<16 {
             usleep(500_000)
             do {
                 let chat = try look().chat
                 if chat.id == id { return chat }
-            } catch { last = error }
+            } catch let wrong {
+                last = wrong
+                // It's there, and that won't change by itself.
+                if let app = NSRunningApplication.runningApplications(withBundleIdentifier: place.bundle).first,
+                   chatPages(AXUIElementCreateApplication(app.processIdentifier)).contains(where: { $0.1 == id }) { there += 1 }
+                if there >= 4 { throw last }
+            }
         }
         throw last
+    }
+
+    /// The id of the chat the user has in front, as far as that's clear.
+    static func front() -> String? {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: place.bundle).first else { return nil }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 2)
+        AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        let pages = chatPages(root), front = pages.filter(\.2)
+        return front.count == 1 ? front[0].1 : pages.count == 1 ? pages[0].1 : nil
     }
 
     private struct Seen { let chat: Chat, page: AXUIElement, box: AXUIElement }
@@ -94,7 +118,8 @@ enum ChatBox {
         }
         var chat = try record(page.id)
         guard draft(in: box).isEmpty else { throw Problem("There's already something written in that chat's box, so I left it alone.") }
-        guard try !hasAttachment(page.page, box) else { throw Problem("Something is attached in that chat's box, so I left it alone.") }
+        chat.attached = try attachments(box)
+        if !chat.attached.isEmpty { Log.write("talk chat: attached: \(Log.quote(chat.attached.joined(separator: ", "), 120))") }
         guard let last = lastReply(chat.transcript) else {
             throw Problem("That chat is still working, or waiting for you. Ask me again when it's done.")
         }
@@ -150,9 +175,9 @@ enum ChatBox {
               Set(records.map { $0["cliSessionId"] as? String }).count == 1, let cli = o["cliSessionId"] as? String, UUID(uuidString: cli) != nil,
               let transcript = inside(place.transcripts).map({ $0.appendingPathComponent("\(cli).jsonl") }).first(where: { fm.fileExists(atPath: $0.path) })
         else { throw Problem("I can't tell which chat that is.") }
-        let modes = Set(records.map { $0["permissionMode"] as? String ?? "" })
-        // (With an unknown mode it always asks first.)
-        return Chat(id: id, title: o["title"] as? String ?? "", mode: modes.count == 1 ? modes.first ?? "" : "", transcript: transcript)
+        // (The newest is the account in use; the others are from when they last were. With an unknown mode it always asks first.)
+        let mode = o["permissionMode"] as? String ?? ""
+        return Chat(id: id, title: o["title"] as? String ?? "", mode: mode, transcript: transcript)
     }
 
     private static func changed(_ file: URL) -> Date {
@@ -163,10 +188,23 @@ enum ChatBox {
         TalkChat.plain((box.value(kAXValueAttribute) as? String) ?? "?")
     }
 
-    private static func hasAttachment(_ page: AXUIElement, _ box: AXUIElement) throws -> Bool {
-        guard let f = box.frame else { return true }
-        let near = CGRect(x: f.minX - 40, y: f.minY - 180, width: f.width + 80, height: f.height + 220)
-        return try !page.all { $0.role == "AXButton" && $0.label.hasPrefix("Remove") && ($0.frame.map(near.intersects) ?? false) }.isEmpty
+    /// The box isn't built the way it used to be.
+    static let unknown = "?"
+
+    /// What can be taken out of the box again. Only inside its own frame, the one with the Send button:
+    /// what stands above that (waiting messages, suggestions) has such buttons, too.
+    private static func attachments(_ box: AXUIElement) throws -> [String] {
+        func isBar(_ e: AXUIElement) throws -> Bool { try !e.all { ($0.role == "AXButton" && TalkChat.isSend($0.label)) || ($0.role == "AXPopUpButton" && $0.label == "Add") }.isEmpty }
+        var e = box
+        for _ in 0..<8 {
+            guard let up = e.element(kAXParentAttribute), up.role != "AXWebArea" else { return [unknown] }
+            e = up
+            guard try isBar(e) else { continue }
+            // (Files have a row of their own around that.)
+            for _ in 0..<2 { if let up = e.element(kAXParentAttribute), up.role != "AXWebArea", (up.frame?.height ?? 999) < (box.frame?.height ?? 0) + 160 { e = up } }
+            return try e.all { $0.role == "AXButton" && $0.label.hasPrefix("Remove") }.map(\.label)
+        }
+        return [unknown]
     }
 
     // MARK: Sending
@@ -176,7 +214,7 @@ enum ChatBox {
         // All of it again: time has passed.
         let now = try look()
         guard now.chat.id == chat.id, now.chat.transcript == chat.transcript else { throw Problem("Another chat is open now, so I didn't send it.") }
-        guard now.chat.mode == chat.mode, now.chat.last == chat.last else { throw Problem("That chat changed in the meantime, so I didn't send it.") }
+        guard now.chat.mode == chat.mode, now.chat.last == chat.last, now.chat.attached == chat.attached else { throw Problem("That chat changed in the meantime, so I didn't send it.") }
         let end = size(chat.transcript)
         guard !ticket.isCancelled else { throw Problem("Not sent.") }
         // Looking took a moment, too: these two right before writing.
@@ -190,6 +228,9 @@ enum ChatBox {
                 guard !ticket.isCancelled else { throw Problem("Not sent.") }
                 if draft(in: now.box) == TalkChat.plain(text) { button = try sendButton(now.page, now.box) }
             }
+            if button == nil, draft(in: now.box) == TalkChat.plain(text), !ticket.isCancelled {
+                throw Problem("Your words are in that chat's box, but I can't find its Send button. Press Return there to send them.", isWritten: true)
+            }
             guard let button else { throw Problem("I couldn't get your words into that chat properly, so I didn't send them.") }
             ticket.waitForQuiet()
             guard lastReply(chat.transcript)?.text == chat.last, draft(in: now.box) == TalkChat.plain(text), chatID(now.page) == chat.id else {
@@ -198,9 +239,9 @@ enum ChatBox {
             guard ticket.press() else { throw Problem("Not sent.") }
             let pressed = AXUIElementPerformAction(button, kAXPressAction as CFString)
             // (No answer in time doesn't mean it wasn't pressed: the transcript will tell.)
-            guard pressed == .success || pressed == .cannotComplete else { throw Problem("That chat's Send button didn't work, so I didn't send it.") }
+            guard pressed == .success || pressed == .cannotComplete else { throw Problem("Your words are in that chat's box, but its Send button didn't work. Press Return there to send them.", isWritten: true) }
         } catch {
-            takeBack(text, from: now.box)
+            if (error as? Problem)?.isWritten != true { takeBack(text, from: now.box) }
             throw error
         }
         return end

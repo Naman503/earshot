@@ -14,6 +14,16 @@ final class TalkPill {
         var end: () -> Void = {}, mic: () -> Void = {}
         @Published var shows = true
         var fold: () -> Void = {}
+        /// Waits for a yes or a no, said or pressed.
+        @Published var question: Question?
+        var answer: (UUID, Bool) -> Void = { _, _ in }
+    }
+    struct Question: Equatable {
+        let id: UUID, text: String, question: String, isHeard: Bool
+        var isLong: Bool { text.count > 120 }
+        /// Too long to take in at a glance: no yes before it was read out.
+        var waits: Bool { isLong && !isHeard }
+        var height: CGFloat { isLong ? 176 : 112 }
     }
 
     static let size = NSSize(width: 340, height: 52), linesHeight: CGFloat = 260
@@ -49,11 +59,34 @@ final class TalkPill {
         }
     }
 
+    private var asked = Date()
+    var onAnswer: ((UUID, Bool) -> Void)? {
+        didSet {
+            model.answer = { [weak self] id, yes in
+                // A click meant for what was there a moment ago isn't an answer.
+                guard let self, self.model.question?.id == id, Date().timeIntervalSince(self.asked) > 0.5 else { return }
+                self.onAnswer?(id, yes)
+            }
+        }
+    }
+
+    func ask(_ q: Question?) {
+        guard model.question != q else { return }
+        if q?.id != model.question?.id { asked = Date() }
+        let moves = q?.height != model.question?.height
+        model.question = q
+        guard moves else { return }
+        if panel.isVisible { place() } else { Self.height = height }
+        onMoved?()
+    }
+
+    private var height: CGFloat { Self.size.height + (model.question?.height ?? 0) + (model.shows ? Self.linesHeight : 0) }
+
     /// Keeps its top right corner where it is.
     private func place() {
         let area = NSScreen.main?.visibleFrame ?? .zero
         let corner = panel.isVisible ? NSPoint(x: panel.frame.maxX, y: panel.frame.maxY) : NSPoint(x: area.maxX - 14, y: area.maxY - 10)
-        Self.height = Self.size.height + (model.shows ? Self.linesHeight : 0)
+        Self.height = height
         panel.setFrame(NSRect(x: corner.x - Self.size.width, y: corner.y - Self.height, width: Self.size.width, height: Self.height), display: true)
     }
 
@@ -92,7 +125,7 @@ final class TalkPill {
     #if TEST_COMMANDS
     func save(_ phase: TalkFlow.Phase, _ text: String, off: Bool = false, to url: URL) {
         if off { showOff(text) } else { show(phase, text) }
-        panel.setContentSize(NSSize(width: Self.size.width, height: Self.size.height + (model.shows ? Self.linesHeight : 0)))
+        panel.setContentSize(NSSize(width: Self.size.width, height: height))
         guard let view = panel.contentView else { return }
         view.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
@@ -127,6 +160,10 @@ private struct TalkPillView: View {
     var body: some View {
         VStack(spacing: 0) {
             bar
+            if let q = model.question {
+                Divider()
+                question(q)
+            }
             if model.shows {
                 Divider()
                 if history.now.isEmpty, history.live.isEmpty {
@@ -135,10 +172,25 @@ private struct TalkPillView: View {
                 } else { TalkLines(history: history, lines: history.now, live: history.live) }
             }
         }
-        .frame(width: TalkPill.size.width, height: TalkPill.size.height + (model.shows ? TalkPill.linesHeight : 0))
+        .frame(width: TalkPill.size.width, height: TalkPill.size.height + (model.question?.height ?? 0) + (model.shows ? TalkPill.linesHeight : 0))
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.1)))
         .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func question(_ q: TalkPill.Question) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(q.question).font(.system(size: 12.5, weight: .semibold)).lineLimit(2)
+            ScrollView { Text(q.text).font(.system(size: 11.5)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
+            HStack(spacing: 8) {
+                Button { model.answer(q.id, true) } label: { Text("Yes").frame(minWidth: 44) }.buttonStyle(TalkButton(isMain: true)).disabled(q.waits).opacity(q.waits ? 0.45 : 1)
+                Button { model.answer(q.id, false) } label: { Text("No").frame(minWidth: 44) }.buttonStyle(TalkButton())
+                Spacer()
+                Text(q.waits ? "Yes works once it's read out" : "or say it").font(.system(size: 11)).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.leading, 44).padding(.trailing, 12).padding(.vertical, 10)
+        .frame(width: TalkPill.size.width, height: q.height, alignment: .topLeading)
     }
 
     private var bar: some View {

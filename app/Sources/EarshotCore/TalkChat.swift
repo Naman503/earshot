@@ -19,14 +19,39 @@ public enum TalkChat {
         return earlier.isEmpty ? said : "\(said) (Said on a voice call. Just before that I said: \(earlier.joined(separator: ", then ")))"
     }
 
-    /// The rest of a request that seemed over (“…and then run the tests”), not a new one.
-    public static func goesOn(_ text: String) -> Bool {
-        let first = text.lowercased().split { !$0.isLetter }.first.map(String.init) ?? ""
-        return ["and", "then", "also", "plus", "with", "which", "because", "so", "have", "make", "let"].contains(first) && TalkYes(text) != .no
+    /// Takes back words that are on their way: a no, a stop or a correction. Anything else said meanwhile
+    /// (a question, a remark) isn't a reason not to send them. `asked`: the user is asked about them right now.
+    public static func callsBack(_ text: String, asked: Bool = false) -> Bool {
+        if TalkTask.isStop(text) || SpokenTurn(text) == .hush || TalkYes(text) == .no { return true }
+        let w = text.lowercased().split { !($0.isLetter || $0 == "'" || $0 == "’") }.map { $0.replacingOccurrences(of: "’", with: "'") }, all = " " + w.joined(separator: " ") + " "
+        if ["don't send", "do not send", "not send", "cancel", "stop", "instead", "i meant", "i mean", "hold on", "wait", "forget it", "never mind", "nevermind", "other one", "wrong"].contains(where: { all.contains(" \($0) ") }) { return true }
+        if asked, ["another one", "later", "not now"].contains(where: { all.contains(" \($0) ") }) { return true }
+        // “No, …” and “Actually, …” start a correction; “why not?” doesn't.
+        return !text.contains("?") && (w.prefix(3).contains { ["no", "nope", "don't", "not", "actually", "sorry", "rather"].contains($0) })
+    }
+
+    /// Means words that were called back before: “okay, send it”, “try again”, “no, send that to Dusk”.
+    public static func sendsAgain(_ text: String) -> Bool {
+        guard !text.contains("?") else { return false }
+        let all = " " + text.lowercased().split { !$0.isLetter }.joined(separator: " ") + " "
+        return TalkYes(text) == .yes || [" try again ", " try it again ", " try that again "].contains(where: all.contains)
+            || all.range(of: #" (send|pass) (it|that|this|them|those|the message|that message|this message) "#, options: .regularExpression) != nil
+    }
+
+    /// Nothing else is in it: no wishes of its own that would have to go along.
+    public static func onlySendsAgain(_ text: String) -> Bool {
+        let all = text.lowercased().split { !$0.isLetter }.joined(separator: " ")
+        guard sendsAgain(text), !(" " + all + " ").contains(" and "), !(" " + all + " ").contains(" but ") else { return false }
+        return TalkYes(text) == .yes || all.range(of: #"^((okay|ok|no|yes|yeah|now|then|just|please|actually|can you|i want you to|i want to|let s) )*((send|pass) (it|them|those|the message|(that|this)( message)?)|try( it| that)? again)( on| over| along)?( to( \S+){1,6})?( now| please| instead| after all)*$"#, options: .regularExpression) != nil
+    }
+
+    /// Says outright that something isn't to be sent, whenever that's said.
+    public static func forbids(_ text: String) -> Bool {
+        text.lowercased().replacingOccurrences(of: "’", with: "'").range(of: #"\b(don't|do not|not|never) (send|pass|tell)\b|\bcancel (that|it|the message)\b"#, options: .regularExpression) != nil
     }
 
     /// Too few words to say by themselves what's wanted.
-    static func isShort(_ text: String) -> Bool { text.split(separator: " ").count < 8 }
+    public static func isShort(_ text: String) -> Bool { text.split(separator: " ").count < 8 }
 
     private static let riskyStarts = ["delet", "remov", "eras", "wipe", "wiping", "discard", "destr", "truncat", "overwr", "overrid", "revert", "reset", "undo", "clean", "clear", "drop",
                                       "push", "forc", "merg", "deploy", "releas", "publish", "submit", "commit", "approv", "send", "sent", "email", "mail", "messag", "repl", "shar", "invit",
